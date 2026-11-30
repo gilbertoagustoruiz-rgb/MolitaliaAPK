@@ -202,12 +202,13 @@ const CANJE_EXCLUSION_MESSAGE: Record<CanjeExclusion, string> = {
   MINI_UNIDAD:
     "En ventas por unidad, Todinnito 85 g, Mini Costa Minions 80 g y Mini Costa Jurassic 80 g no llevan canje.",
   TACNA_MENOS_4:
-    "En Tacna el canje se activa desde 4 planchas: las ventas por unidad y de 1 a 3 planchas no llevan canje.",
+    "En Tacna las dinámicas con Bateas (versión Nueva) aplican desde 4 planchas. Para unidades y de 1 a 3 planchas usa la versión Antigua.",
 };
 
 // Tacna (departamento, provincia o distrito, o "TACNA" en el nombre del mercado):
-// canje solo desde 4 planchas. Unidades y 1 a 3 planchas (minis incluidos) van sin canje.
-// Aplica a los cuatro tipos de canje. Debe coincidir con tacnaWithoutCanje de la app.
+// las dinámicas con Bateas (versiones Nueva: Tradicional nueva, Solo Avena y Excepcional)
+// solo aplican desde 4 planchas. Las versiones Antiguas (sin Bateas) tienen canje desde
+// 1 plancha y en unidades. Debe coincidir con tacnaBateasBlocked de la app.
 const TACNA_MIN_CANJE_PLANCHAS = 4;
 function isTacnaLocation(location: StoredRecord | null | undefined) {
   if (!location) return false;
@@ -229,6 +230,8 @@ function tacnaCanjeExclusion(
     district: record.marketDistrict,
   };
   if (!isTacnaLocation(market)) return null;
+  const program = normalizeCanjeProgram(value(record, "canjeProgram"));
+  if (program !== "EXCEPCIONAL_BATEAS" && program !== "SOLO_AVENA" && program !== "EXCEPCIONAL") return null;
   const mode = value(record, "mode");
   if (mode === "UNIDADES") return "TACNA_MENOS_4";
   return numeric(record, "planchas") < TACNA_MIN_CANJE_PLANCHAS ? "TACNA_MENOS_4" : null;
@@ -5705,9 +5708,12 @@ router.post("/app-storage/admin/sales", async (req, res): Promise<void> => {
     const marketData = isRecord(market.rows[0].data) ? market.rows[0].data : {};
     const zoneWithoutCanje = await saleNoCanjeZone(db as unknown as QueryClient, input, marketData);
     const juliacaWithoutCanje = Boolean(zoneWithoutCanje);
+    // Tacna: la versión Nueva (con Bateas) por debajo de 4 planchas no se registra; debe usarse la Antigua.
+    if (!juliacaWithoutCanje && hasRedemptionConsumption(input) && tacnaCanjeExclusion(marketData, input))
+      throw new Error(CANJE_EXCLUSION_MESSAGE.TACNA_MENOS_4);
     const productExclusion = juliacaWithoutCanje
       ? null
-      : tacnaCanjeExclusion(marketData, input) || (await productCanjeExclusion(db as unknown as QueryClient, input));
+      : await productCanjeExclusion(db as unknown as QueryClient, input);
     // Variable con nombre histórico: aquí significa "esta venta va sin canje".
     const punoWithoutCanje = juliacaWithoutCanje || Boolean(productExclusion);
     if (zoneWithoutCanje) {
