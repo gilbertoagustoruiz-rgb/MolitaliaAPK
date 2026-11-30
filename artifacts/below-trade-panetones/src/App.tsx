@@ -163,8 +163,8 @@ const UNIT_NO_CANJE_TITLE = "Mini por unidad: venta sin canje";
 const UNIT_NO_CANJE_DETAIL =
   "En ventas por unidad, Todinnito 85 g, Mini Costa Minions 80 g y Mini Costa Jurassic 80 g no llevan canje.";
 // Tacna (departamento, provincia o distrito, o "TACNA" en el nombre del mercado):
-// canje solo desde 4 planchas. Unidades y 1 a 3 planchas (minis incluidos) van sin canje.
-// Aplica a los cuatro tipos de canje. Debe coincidir con tacnaCanjeExclusion del servidor.
+// las dinámicas con Bateas (versiones Nueva) solo desde 4 planchas. Las Antiguas (sin Bateas)
+// tienen canje desde 1 plancha y en unidades. Debe coincidir con tacnaCanjeExclusion del servidor.
 const TACNA_MIN_CANJE_PLANCHAS = 4;
 function isTacnaLocation(market?: Pick<Market, "name" | "department" | "province" | "district"> | null) {
   if (!market) return false;
@@ -175,16 +175,16 @@ function isTacnaLocation(market?: Pick<Market, "name" | "department" | "province
     normalizeLocationValue(market.name).includes("TACNA")
   );
 }
-function tacnaWithoutCanje(
+function tacnaBateasBlocked(
   market: Pick<Market, "name" | "department" | "province" | "district"> | null | undefined,
   mode: string | undefined,
   planchas: number | undefined,
 ) {
   return isTacnaLocation(market) && (mode === "UNIDADES" || (Number(planchas) || 0) < TACNA_MIN_CANJE_PLANCHAS);
 }
-const TACNA_NO_CANJE_TITLE = "Tacna: canje desde 4 planchas";
+const TACNA_NO_CANJE_TITLE = "Tacna: con Bateas solo desde 4 planchas";
 const TACNA_NO_CANJE_DETAIL =
-  "En Tacna, las ventas por unidad y de 1 a 3 planchas (minis incluidos) no llevan canje.";
+  "En Tacna, para unidades y de 1 a 3 planchas se usa la versión Antigua (sin Bateas). La versión Nueva (con Bateas) se activa desde 4 planchas.";
 function isNoCanjeMarket(market?: Pick<Market, "name" | "province" | "district"> | null) {
   return Boolean(market) && isNoCanjeLocation(market!);
 }
@@ -5675,10 +5675,7 @@ function SaleEditModal({
         UNIT_SALE_PRODUCTS.find((item) => item.sku === editSaleSku)?.label ||
         "",
     );
-  // Tacna: solo desde 4 planchas. Si la venta ya tenía canje registrado, se conserva.
-  const tacnaEditWithoutCanje =
-    !punoWithoutCanje && originalCount === 0 && tacnaWithoutCanje(saleMarket, sale.mode, sale.planchas);
-  const editWithoutCanje = punoWithoutCanje || weightWithoutCanje || tacnaEditWithoutCanje;
+  const editWithoutCanje = punoWithoutCanje || weightWithoutCanje;
   const saleWarehouse =
     warehouses.find((warehouse) => warehouse.id === saleMarket?.warehouseId) ||
     warehouses.find((warehouse) => warehouse.marketIds?.includes(sale.marketId));
@@ -5957,12 +5954,7 @@ function SaleEditModal({
           <p>{UNIT_NO_CANJE_DETAIL}</p>
         </div>
       )}
-      {tacnaEditWithoutCanje && !weightWithoutCanje && (
-        <div className="notice">
-          <strong>{TACNA_NO_CANJE_TITLE}</strong>
-          <p>{TACNA_NO_CANJE_DETAIL}</p>
-        </div>
-      )}
+
       <div className="form-grid">
         <SelectField
           label="Cliente *"
@@ -13132,8 +13124,9 @@ function PromoterApp({
   // Minis por planchas: canje solo en 1/2 plancha y 1 plancha; desde 2 planchas, sin canje.
   // Planchas solo de minis desde 1 plancha: 4 Avenas fijas.
   const miniPlanchaCanje = mode === "PLANCHAS" && miniOnlyPlancha && planchas >= 1;
-  const tacnaSaleWithoutCanje = !punoWithoutCanje && tacnaWithoutCanje(selectedMarket, mode, planchas);
-  const saleWithoutCanje = punoWithoutCanje || unitProductWithoutCanje || tacnaSaleWithoutCanje;
+  const saleWithoutCanje = punoWithoutCanje || unitProductWithoutCanje;
+  // Tacna: versión Nueva (con Bateas) solo desde 4 planchas; debajo se usa la Antigua.
+  const tacnaNuevaBlocked = !saleWithoutCanje && tacnaBateasBlocked(selectedMarket, mode, planchas);
   const saleDate = administrative
     ? new Date(administrative.date + "-05:00")
     : new Date();
@@ -13146,7 +13139,7 @@ function PromoterApp({
     ? "TRADICIONAL"
     : (canjeProgram === "EXCEPCIONAL" || canjeProgram === "EXCEPCIONAL_ANTIGUA") && !exceptionalAllowed
       ? "TRADICIONAL"
-      : !nuevaTradicionalAllowed && canjeProgram in CANJE_ANTIGUA_OF
+      : (!nuevaTradicionalAllowed || tacnaNuevaBlocked) && canjeProgram in CANJE_ANTIGUA_OF
         ? CANJE_ANTIGUA_OF[canjeProgram as keyof typeof CANJE_ANTIGUA_OF]
         : canjeProgram;
   const canjeGroup = CANJE_GROUP_OF[effectiveCanjeProgram];
@@ -14485,7 +14478,7 @@ function PromoterApp({
             <p>{UNIT_NO_CANJE_DETAIL}</p>
           </div>
         )}
-        {tacnaSaleWithoutCanje && !unitProductWithoutCanje && (
+        {tacnaNuevaBlocked && nuevaTradicionalAllowed && (
           <div className="notice" data-testid="notice-tacna-no-canje">
             <strong>{TACNA_NO_CANJE_TITLE}</strong>
             <p>{TACNA_NO_CANJE_DETAIL}</p>
@@ -14538,12 +14531,19 @@ function PromoterApp({
                       type="button"
                       role="radio"
                       aria-checked={effectiveCanjeProgram === value}
+                      disabled={version === "nueva" && tacnaNuevaBlocked}
                       className={`canje-program-option${effectiveCanjeProgram === value ? " is-active" : ""}`}
                       onClick={() => setCanjeProgram(value)}
                       data-testid={`button-canje-${groupKey}-${version}`}
                     >
                       <strong>{label}</strong>
-                      <small>{version === "nueva" ? versions.nuevaDetail : versions.antiguaDetail}</small>
+                      <small>
+                        {version === "nueva" && tacnaNuevaBlocked
+                          ? "Con Bateas: solo desde 4 planchas en Tacna"
+                          : version === "nueva"
+                            ? versions.nuevaDetail
+                            : versions.antiguaDetail}
+                      </small>
                     </button>
                   );
                 })}
