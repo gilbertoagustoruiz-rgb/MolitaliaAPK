@@ -5268,7 +5268,7 @@ router.post("/app-storage/admin/clients", async (req, res): Promise<void> => {
     return;
   }
   const id = value(input, "id") || randomUUID();
-  const code = value(input, "code") || `CLI-${id.slice(0, 8).toUpperCase()}`;
+  let code = value(input, "code");
   const clientRecord: StoredRecord = {
     id,
     code,
@@ -5299,6 +5299,41 @@ router.post("/app-storage/admin/clients", async (req, res): Promise<void> => {
     if (!categoryExists.rows.length)
       throw new Error("Selecciona una categoría activa del catálogo.");
 
+    // Serialize catalog writes, including legacy snapshot imports.
+    await db.query("LOCK TABLE clients IN SHARE ROW EXCLUSIVE MODE");
+    const existing = await db.query("SELECT code FROM clients WHERE id=$1", [id]);
+    if (existing.rows.length) {
+      code = String(existing.rows[0].code);
+    } else {
+      const next = await db.query(
+        "SELECT (COALESCE(MAX(substring(code FROM '^CLI-([0-9]+)
+      "SELECT id FROM clients WHERE UPPER(code)=UPPER($1) AND id<>$2 LIMIT 1",
+      [code, id],
+    );
+    if (duplicateCode.rows.length)
+      throw new Error("Ya existe otro cliente con este código.");
+
+    await upsertRecord(db as unknown as QueryClient, "clients", clientRecord);
+    await db.query("COMMIT");
+    res
+      .status(201)
+      .json({ client: clientRecord });
+  } catch (error) {
+    await db.query("ROLLBACK").catch(() => undefined);
+    req.log.error({ err: error }, "Unable to save client");
+    res.status(409).json({
+      message: error instanceof Error ? error.message : "No se pudo guardar el cliente.",
+    });
+  } finally {
+    db.release();
+  }
+});
+
+)::numeric),0)+1)::text AS n FROM clients"
+      );
+      code = "CLI-" + String(next.rows[0].n).padStart(6, "0");
+    }
+    clientRecord.code = code;
     const duplicateCode = await db.query(
       "SELECT id FROM clients WHERE UPPER(code)=UPPER($1) AND id<>$2 LIMIT 1",
       [code, id],
