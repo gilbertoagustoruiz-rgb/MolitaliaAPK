@@ -5306,30 +5306,7 @@ router.post("/app-storage/admin/clients", async (req, res): Promise<void> => {
       code = String(existing.rows[0].code);
     } else {
       const next = await db.query(
-        "SELECT (COALESCE(MAX(substring(code FROM '^CLI-([0-9]+)
-      "SELECT id FROM clients WHERE UPPER(code)=UPPER($1) AND id<>$2 LIMIT 1",
-      [code, id],
-    );
-    if (duplicateCode.rows.length)
-      throw new Error("Ya existe otro cliente con este código.");
-
-    await upsertRecord(db as unknown as QueryClient, "clients", clientRecord);
-    await db.query("COMMIT");
-    res
-      .status(201)
-      .json({ client: clientRecord });
-  } catch (error) {
-    await db.query("ROLLBACK").catch(() => undefined);
-    req.log.error({ err: error }, "Unable to save client");
-    res.status(409).json({
-      message: error instanceof Error ? error.message : "No se pudo guardar el cliente.",
-    });
-  } finally {
-    db.release();
-  }
-});
-
-)::numeric),0)+1)::text AS n FROM clients"
+        "SELECT (COALESCE(MAX(substring(code FROM '^CLI-([0-9]+)$')::numeric),0)+1)::text AS n FROM clients"
       );
       code = "CLI-" + String(next.rows[0].n).padStart(6, "0");
     }
