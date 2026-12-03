@@ -4423,7 +4423,7 @@ router.post("/app-storage/assignments", async (req, res): Promise<void> => {
     const oldClients = previous.rows[0]?.client_ids || [];
     if (marketIds.length) {
       const marketResult = await db.query(
-        "SELECT id FROM markets WHERE id = ANY($1::text[])",
+        "SELECT id FROM markets WHERE id = ANY($1::text[]) AND (status='ACTIVO' OR id=ANY($2::text[]))",
         [marketIds, oldMarkets],
       );
       if (marketResult.rows.length !== marketIds.length)
@@ -4434,7 +4434,7 @@ router.post("/app-storage/assignments", async (req, res): Promise<void> => {
 
     if (clientIds.length) {
       const clientResult = await db.query(
-        "SELECT id,market_id FROM clients WHERE id = ANY($1::text[])",
+        "SELECT id,market_id FROM clients WHERE id = ANY($1::text[]) AND (status='ACTIVO' OR id=ANY($2::text[]))",
         [clientIds, oldClients],
       );
       if (clientResult.rows.length !== clientIds.length)
