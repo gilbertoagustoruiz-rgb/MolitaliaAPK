@@ -4671,8 +4671,8 @@ router.all(
           required(["name", "department", "province", "district"]);
           if (value(next, "warehouseId")) {
             const warehouse = await db.query(
-              "SELECT id FROM warehouses WHERE id=$1 LIMIT 1",
-              [next.warehouseId],
+              "SELECT id FROM warehouses WHERE id=$1 AND (status='ACTIVO' OR id=$2) LIMIT 1",
+              [next.warehouseId, value(old, "warehouseId")],
             );
             if (!warehouse.rows.length)
               throw new Error("El almacén seleccionado no existe o está inactivo.");
