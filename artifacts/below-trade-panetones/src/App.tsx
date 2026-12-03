@@ -4428,16 +4428,15 @@ function WarehouseCatalog({
   };
   const remove=async(warehouse:Warehouse)=>{
     if(readOnly)return;
-    if(!window.confirm(`¿Eliminar el almacén ${warehouse.name}? Solo será posible si no tiene mercados, stock ni historial.`))return;
+    const status=warehouse.status==="ACTIVO"?"INACTIVO":"ACTIVO";
+    if(!window.confirm(`¿${status==="INACTIVO"?"Inhabilitar":"Habilitar"} el almacén ${warehouse.name}? Se conservará su historial y stock.`))return;
     try{
-      const r=await fetch(`/api/app-storage/warehouses/${encodeURIComponent(warehouse.id)}`,{method:"DELETE",headers:{"x-admin-dni":user.dni,"x-admin-key":sessionAdminKey(user)}});
+      const r=await fetch("/api/app-storage/warehouses",{method:"POST",headers:{"Content-Type":"application/json","x-admin-dni":user.dni,"x-admin-key":sessionAdminKey(user)},body:JSON.stringify({warehouse:{...warehouse,status}})});
       const p=await r.json().catch(()=>({}));
-      if(!r.ok)throw new Error(p.message||"No se pudo eliminar el almacén.");
+      if(!r.ok)throw new Error(p.message||"No se pudo cambiar el estado.");
       await load();
-      notify(`Almacén eliminado: ${warehouse.name}`);
-    }catch(e){
-      notify(e instanceof Error?e.message:"No se pudo eliminar el almacén.",true);
-    }
+      notify("Estado del almacén actualizado.");
+    }catch(e){notify(e instanceof Error?e.message:"No se pudo cambiar el estado.",true);}
   };
   const importFile=async(file:File)=>{
     if(readOnly)return;
@@ -4601,7 +4600,7 @@ function WarehouseCatalog({
                       <Btn variant="outline" onClick={()=>void openInitialStock(w)}><Pencil/> Stock inicial</Btn>
                       <span className="wh-icon-actions">
                         <Btn variant="outline" className="wh-icon" title="Editar almacén" onClick={()=>setEdit(w)}><Pencil/></Btn>
-                        <Btn variant="outline" className="wh-icon wh-delete" title="Eliminar almacén" onClick={()=>void remove(w)}><Trash2/></Btn>
+                        <Btn variant="outline" className="wh-icon wh-delete" title={w.status==="ACTIVO"?"Inhabilitar almacén":"Habilitar almacén"} onClick={()=>void remove(w)}>{w.status==="ACTIVO"?"Inhabilitar":"Habilitar"}</Btn>
                       </span>
                     </footer>
                   )}
@@ -4718,7 +4717,7 @@ function WarehouseTransfersModule({
   const remove = async (transfer: WarehouseTransfer) => {
     if (
       !window.confirm(
-        `¿Eliminar el traslado ${transfer.id}? El stock será revertido: volverá al almacén origen y se descontará del destino.`,
+        `¿Anular el traslado ${transfer.id}? El stock será revertido: volverá al almacén origen y se descontará del destino.`,
       )
     )
       return;
