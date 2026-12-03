@@ -190,7 +190,7 @@ try {
   });
 
 
-  await request("/app-storage/admin/clients", {
+  const createdTemp = await request("/app-storage/admin/clients", {
     method: "POST",
     headers: adminHeaders,
     body: JSON.stringify({
@@ -224,27 +224,21 @@ try {
     "SELECT code,name,data FROM clients WHERE id='CLI-E2E-TEMP'",
   );
   if (
-    editedClient.rows[0]?.code !== "E2ETEMP2" ||
+    editedClient.rows[0]?.code !== createdTemp.client.code ||
     editedClient.rows[0]?.name !== "CLIENTE TEMPORAL EDITADO"
   )
     throw new Error("Client edit did not persist.");
 
-  const duplicateClientCode = await fetch(base + "/app-storage/admin/clients", {
-    method: "POST",
-    headers: { "content-type": "application/json", ...adminHeaders },
-    body: JSON.stringify({
-      client: {
-        id: "CLI-E2E-TEMP-2",
-        code: "E2ETEMP2",
-        name: "CLIENTE DUPLICADO",
-        category: "MIXTO",
-        marketId: market.id,
-        status: "ACTIVO",
-      },
-    }),
-  });
-  if (duplicateClientCode.status !== 409)
-    throw new Error("Duplicate client code was not rejected.");
+  const concurrentClients = await Promise.all(["CLI-E2E-TEMP-2", "CLI-E2E-TEMP-3"].map(id =>
+    request("/app-storage/admin/clients", {
+      method: "POST", headers: adminHeaders,
+      body: JSON.stringify({client: {id, code: createdTemp.client.code, name: id, category: "MIXTO", marketId: market.id, status: "ACTIVO"}}),
+    })
+  ));
+  if (new Set([createdTemp.client.code, ...concurrentClients.map(x => x.client.code)]).size !== 3)
+    throw new Error("Concurrent client creation reused a code.");
+  for (const id of ["CLI-E2E-TEMP-2", "CLI-E2E-TEMP-3"])
+    await request("/app-storage/admin/clients/" + id, {method: "DELETE", headers: adminHeaders});
 
   await request("/app-storage/admin/clients/CLI-E2E-TEMP", {
     method: "DELETE",
