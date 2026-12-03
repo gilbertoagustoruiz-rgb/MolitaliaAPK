@@ -1399,17 +1399,17 @@ async function validateNewAttendance(
     promoter.status !== "ACTIVO" ||
     !["PROMOTOR", "PROMOTOR ROTATIVO", "PROMOTOR PERMANENTE"].includes(role)
   )
-    throw new Error("El promotor de la marcación no existe o está inactivo.");
+    throw new Error("El promotor de la marcación no existe.");
 
   const client = await db.query(
-    "SELECT id FROM clients WHERE id=$1 AND market_id=$2 AND status='ACTIVO' LIMIT 1",
+    "SELECT id FROM clients WHERE id=$1 AND market_id=$2 LIMIT 1",
     [clientId, marketId],
   );
   if (!client.rows.length)
-    throw new Error("El Cliente no pertenece al Mercado o está inactivo.");
+    throw new Error("El Cliente no pertenece al Mercado.");
 
   const market = await db.query(
-    "SELECT id FROM markets WHERE id=$1 AND status='ACTIVO' LIMIT 1",
+    "SELECT id FROM markets WHERE id=$1 LIMIT 1",
     [marketId],
   );
   if (!market.rows.length)
@@ -2194,15 +2194,15 @@ async function reverseWarehouseTransfer(
 }
 
 async function warehouseForMarket(db: QueryClient, marketId: string) {
-  const marketResult = await db.query("SELECT data FROM markets WHERE id=$1 AND status='ACTIVO' LIMIT 1", [marketId]);
+  const marketResult = await db.query("SELECT data FROM markets WHERE id=$1 LIMIT 1", [marketId]);
   const marketData = isRecord(marketResult.rows[0]?.data) ? marketResult.rows[0].data : {};
   const directWarehouseId = value(marketData, "warehouseId");
   if (directWarehouseId) {
-    const direct = await db.query("SELECT id,name,stock,data FROM warehouses WHERE id=$1 AND status='ACTIVO' LIMIT 1", [directWarehouseId]);
-    if (!direct.rows.length) throw new Error("El almacén asignado al mercado no está activo o no existe.");
+    const direct = await db.query("SELECT id,name,stock,data FROM warehouses WHERE id=$1 LIMIT 1", [directWarehouseId]);
+    if (!direct.rows.length) throw new Error("El almacén asignado al mercado no existe.");
     return direct.rows[0];
   }
-  const legacy = await db.query("SELECT id,name,stock,data FROM warehouses WHERE status='ACTIVO' AND $1 = ANY(market_ids) LIMIT 2", [marketId]);
+  const legacy = await db.query("SELECT id,name,stock,data FROM warehouses WHERE $1 = ANY(market_ids) LIMIT 2", [marketId]);
   if (!legacy.rows.length) throw new Error("El mercado no tiene almacén asignado.");
   if (legacy.rows.length > 1) throw new Error("El mercado está asignado a más de un almacén.");
   return legacy.rows[0];
@@ -3277,15 +3277,7 @@ router.post("/app-storage/warehouses", async (req, res): Promise<void> => {
     const stock = isRecord(existing.rows[0]?.stock) ? existing.rows[0].stock : {};
     const status = value(input, "status") === "INACTIVO" ? "INACTIVO" : "ACTIVO";
 
-    if (status === "INACTIVO") {
-      const linkedMarkets = await db.query(
-        "SELECT id FROM markets WHERE status='ACTIVO' AND data->>'warehouseId'=$1 LIMIT 1",
-        [id],
-      );
-      if (linkedMarkets.rows.length)
-        throw new Error("Reasigna los Mercados activos antes de desactivar este almacén.");
-    }
-
+    // Existing market links remain operational; new links require an active warehouse.
     const warehouse = {
       ...input,
       id,
@@ -3783,18 +3775,18 @@ async function validateTradeSale(
     throw new Error("El promotor de la solicitud no existe o no está activo.");
 
   const market = await db.query(
-    "SELECT id FROM markets WHERE id=$1 AND status='ACTIVO' LIMIT 1",
+    "SELECT id FROM markets WHERE id=$1 LIMIT 1",
     [marketId],
   );
   if (!market.rows.length)
-    throw new Error("El Mercado de la solicitud no existe o está inactivo.");
+    throw new Error("El Mercado de la solicitud no existe.");
 
   const client = await db.query(
-    "SELECT id FROM clients WHERE id=$1 AND market_id=$2 AND status='ACTIVO' LIMIT 1",
+    "SELECT id FROM clients WHERE id=$1 AND market_id=$2 LIMIT 1",
     [clientId, marketId],
   );
   if (!client.rows.length)
-    throw new Error("El Cliente no pertenece al Mercado o está inactivo.");
+    throw new Error("El Cliente no pertenece al Mercado.");
 
   const assignment = await db.query(
     "SELECT market_ids,client_ids FROM assignments WHERE promoter_id=$1 LIMIT 1",
@@ -4418,10 +4410,13 @@ router.post("/app-storage/assignments", async (req, res): Promise<void> => {
     )
       throw new Error("Selecciona un Promotor o Coordinador activo.");
 
+    const previous = await db.query("SELECT market_ids,client_ids FROM assignments WHERE promoter_id=$1", [promoterId]);
+    const oldMarkets = previous.rows[0]?.market_ids || [];
+    const oldClients = previous.rows[0]?.client_ids || [];
     if (marketIds.length) {
       const marketResult = await db.query(
-        "SELECT id FROM markets WHERE id = ANY($1::text[]) AND status='ACTIVO'",
-        [marketIds],
+        "SELECT id FROM markets WHERE id = ANY($1::text[]) AND (status='ACTIVO' OR id=ANY($2::text[]))",
+        [marketIds, oldMarkets],
       );
       if (marketResult.rows.length !== marketIds.length)
         throw new Error("Una o más asignaciones apuntan a Mercados inactivos o inexistentes.");
@@ -4431,8 +4426,8 @@ router.post("/app-storage/assignments", async (req, res): Promise<void> => {
 
     if (clientIds.length) {
       const clientResult = await db.query(
-        "SELECT id,market_id FROM clients WHERE id = ANY($1::text[]) AND status='ACTIVO'",
-        [clientIds],
+        "SELECT id,market_id FROM clients WHERE id = ANY($1::text[]) AND (status='ACTIVO' OR id=ANY($2::text[]))",
+        [clientIds, oldClients],
       );
       if (clientResult.rows.length !== clientIds.length)
         throw new Error("Uno o más Clientes están inactivos o no existen.");
@@ -4676,8 +4671,8 @@ router.all(
           required(["name", "department", "province", "district"]);
           if (value(next, "warehouseId")) {
             const warehouse = await db.query(
-              "SELECT id FROM warehouses WHERE id=$1 AND status='ACTIVO' LIMIT 1",
-              [next.warehouseId],
+              "SELECT id FROM warehouses WHERE id=$1 AND (status='ACTIVO' OR id=$2) LIMIT 1",
+              [next.warehouseId, value(old, "warehouseId")],
             );
             if (!warehouse.rows.length)
               throw new Error("El almacén seleccionado no existe o está inactivo.");
@@ -4721,7 +4716,7 @@ router.all(
           if (needsMarket) {
             required(["marketId"]);
             const marketExists = await db.query(
-              "SELECT id FROM markets WHERE id=$1 AND status='ACTIVO' LIMIT 1",
+              "SELECT id FROM markets WHERE id=$1 LIMIT 1",
               [next.marketId],
             );
             if (!marketExists.rows.length)
@@ -4730,7 +4725,7 @@ router.all(
           } else if (nextRole === "CLIENTE") {
             required(["clientId"]);
             const clientExists = await db.query(
-              "SELECT id FROM clients WHERE id=$1 AND status='ACTIVO' LIMIT 1",
+              "SELECT id FROM clients WHERE id=$1 LIMIT 1",
               [next.clientId],
             );
             if (!clientExists.rows.length)
@@ -4783,7 +4778,7 @@ router.all(
       ) {
         if (["ADMIN", "ANALISTA"].includes(value(old, "role"))) {
           const others = await db.query(
-            "SELECT id FROM users WHERE id<>$1 AND status='ACTIVO' AND data->>'role' IN ('ADMIN','ANALISTA')",
+            "SELECT id FROM users WHERE id<>$1 AND data->>'role' IN ('ADMIN','ANALISTA')",
             [id],
           );
           if (!others.rows.length)
@@ -5075,7 +5070,7 @@ router.post("/app-storage/admin/markets", async (req, res): Promise<void> => {
 
     if (value(market, "warehouseId")) {
       const warehouse = await db.query(
-        "SELECT id FROM warehouses WHERE id=$1 AND status='ACTIVO' LIMIT 1",
+        "SELECT id FROM warehouses WHERE id=$1 LIMIT 1",
         [market.warehouseId],
       );
       if (!warehouse.rows.length)
@@ -5148,7 +5143,7 @@ router.post("/app-storage/admin/users", async (req, res): Promise<void> => {
   try {
     if (needsMarket) {
       const marketExists = await pool.query(
-        "SELECT id FROM markets WHERE id=$1 AND status='ACTIVO' LIMIT 1",
+        "SELECT id FROM markets WHERE id=$1 LIMIT 1",
         [value(input, "marketId")],
       );
       if (!marketExists.rows.length) {
@@ -5158,7 +5153,7 @@ router.post("/app-storage/admin/users", async (req, res): Promise<void> => {
     }
     if (role === "CLIENTE") {
       const clientExists = await pool.query(
-        "SELECT id FROM clients WHERE id=$1 AND status='ACTIVO' LIMIT 1",
+        "SELECT id FROM clients WHERE id=$1 LIMIT 1",
         [value(input, "clientId")],
       );
       if (!clientExists.rows.length) {
@@ -5285,22 +5280,23 @@ router.post("/app-storage/admin/clients", async (req, res): Promise<void> => {
   const db = await pool.connect();
   try {
     await db.query("BEGIN");
+    await db.query("LOCK TABLE clients IN SHARE ROW EXCLUSIVE MODE");
+    const prior = await db.query("SELECT market_id,data FROM clients WHERE id=$1", [id]);
+    const previous = prior.rows[0];
     const marketExists = await db.query(
-      "SELECT id FROM markets WHERE id=$1 AND status='ACTIVO' LIMIT 1",
-      [clientRecord.marketId],
+      "SELECT id FROM markets WHERE id=$1 AND (status='ACTIVO' OR id=$2) LIMIT 1",
+      [clientRecord.marketId, previous?.market_id || ""],
     );
     if (!marketExists.rows.length)
       throw new Error("Selecciona un Mercado activo.");
 
     const categoryExists = await db.query(
-      "SELECT id FROM client_categories WHERE id=$1 AND status='ACTIVO' LIMIT 1",
-      [category],
+      "SELECT id FROM client_categories WHERE id=$1 AND (status='ACTIVO' OR id=$2) LIMIT 1",
+      [category, previous?.data?.category || ""],
     );
     if (!categoryExists.rows.length)
       throw new Error("Selecciona una categoría activa del catálogo.");
 
-    // Serialize catalog writes, including legacy snapshot imports.
-    await db.query("LOCK TABLE clients IN SHARE ROW EXCLUSIVE MODE");
     const existing = await db.query("SELECT code FROM clients WHERE id=$1", [id]);
     if (existing.rows.length) {
       code = String(existing.rows[0].code);
@@ -5708,15 +5704,15 @@ router.post("/app-storage/admin/sales", async (req, res): Promise<void> => {
         "El mercado o cliente no está asignado al promotor seleccionado.",
       );
     const customer = await db.query(
-      "SELECT id FROM clients WHERE id=$1 AND market_id=$2 AND status='ACTIVO'",
+      "SELECT id FROM clients WHERE id=$1 AND market_id=$2",
       [value(input, "clientId"), value(input, "marketId")],
     );
     const market = await db.query(
-      "SELECT data FROM markets WHERE id=$1 AND status='ACTIVO'",
+      "SELECT data FROM markets WHERE id=$1",
       [value(input, "marketId")],
     );
     if (!customer.rows.length || !market.rows.length)
-      throw new Error("Selecciona un cliente activo del mercado elegido.");
+      throw new Error("Selecciona un cliente del mercado elegido.");
     const marketData = isRecord(market.rows[0].data) ? market.rows[0].data : {};
     const zoneWithoutCanje = await saleNoCanjeZone(db as unknown as QueryClient, input, marketData);
     const juliacaWithoutCanje = Boolean(zoneWithoutCanje);

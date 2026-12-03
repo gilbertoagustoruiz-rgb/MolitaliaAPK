@@ -4428,16 +4428,15 @@ function WarehouseCatalog({
   };
   const remove=async(warehouse:Warehouse)=>{
     if(readOnly)return;
-    if(!window.confirm(`¿Eliminar el almacén ${warehouse.name}? Solo será posible si no tiene mercados, stock ni historial.`))return;
+    const status=warehouse.status==="ACTIVO"?"INACTIVO":"ACTIVO";
+    if(!window.confirm(`¿${status==="INACTIVO"?"Inhabilitar":"Habilitar"} el almacén ${warehouse.name}? Se conservará su historial y stock.`))return;
     try{
-      const r=await fetch(`/api/app-storage/warehouses/${encodeURIComponent(warehouse.id)}`,{method:"DELETE",headers:{"x-admin-dni":user.dni,"x-admin-key":sessionAdminKey(user)}});
+      const r=await fetch("/api/app-storage/warehouses",{method:"POST",headers:{"Content-Type":"application/json","x-admin-dni":user.dni,"x-admin-key":sessionAdminKey(user)},body:JSON.stringify({warehouse:{...warehouse,status}})});
       const p=await r.json().catch(()=>({}));
-      if(!r.ok)throw new Error(p.message||"No se pudo eliminar el almacén.");
+      if(!r.ok)throw new Error(p.message||"No se pudo cambiar el estado.");
       await load();
-      notify(`Almacén eliminado: ${warehouse.name}`);
-    }catch(e){
-      notify(e instanceof Error?e.message:"No se pudo eliminar el almacén.",true);
-    }
+      notify("Estado del almacén actualizado.");
+    }catch(e){notify(e instanceof Error?e.message:"No se pudo cambiar el estado.",true);}
   };
   const importFile=async(file:File)=>{
     if(readOnly)return;
@@ -4601,7 +4600,7 @@ function WarehouseCatalog({
                       <Btn variant="outline" onClick={()=>void openInitialStock(w)}><Pencil/> Stock inicial</Btn>
                       <span className="wh-icon-actions">
                         <Btn variant="outline" className="wh-icon" title="Editar almacén" onClick={()=>setEdit(w)}><Pencil/></Btn>
-                        <Btn variant="outline" className="wh-icon wh-delete" title="Eliminar almacén" onClick={()=>void remove(w)}><Trash2/></Btn>
+                        <Btn variant="outline" className="wh-icon wh-delete" title={w.status==="ACTIVO"?"Inhabilitar almacén":"Habilitar almacén"} onClick={()=>void remove(w)}>{w.status==="ACTIVO"?"Inhabilitar":"Habilitar"}</Btn>
                       </span>
                     </footer>
                   )}
@@ -4718,7 +4717,7 @@ function WarehouseTransfersModule({
   const remove = async (transfer: WarehouseTransfer) => {
     if (
       !window.confirm(
-        `¿Eliminar el traslado ${transfer.id}? El stock será revertido: volverá al almacén origen y se descontará del destino.`,
+        `¿Anular el traslado ${transfer.id}? El stock será revertido: volverá al almacén origen y se descontará del destino.`,
       )
     )
       return;
@@ -7494,7 +7493,7 @@ function AssignmentModule({
       saved?.marketIds || (promoter?.marketId ? [promoter.marketId] : []);
     setSelectedMarketIds(
       marketIds.filter((marketId) =>
-        activeMarkets.some((market) => market.id === marketId),
+        markets.some((market) => market.id === marketId),
       ),
     );
     if (promoter?.role === "COORDINADOR") {
@@ -10425,8 +10424,7 @@ function AnalystApp({
   const mergeImportedClients = async (records: Record<string, string>[]) => {
     const imported: Client[] = [];
     let skipped = 0;
-    const importId = Date.now();
-    records.forEach((record, index) => {
+    records.forEach((record) => {
       const name = csvField(record, [
         "cliente",
         "nombre",
@@ -10451,8 +10449,7 @@ function AnalystApp({
         return;
       }
       const code =
-        csvField(record, ["codigo", "code", "codigocliente"]) ||
-        `CLI-${String(clients.length + index + 1).padStart(6, "0")}`;
+        csvField(record, ["codigo", "code", "codigocliente"]);
       const rawCategory = csvField(record, ["categoria", "category"])
         .trim()
         .toUpperCase();
@@ -10467,7 +10464,7 @@ function AnalystApp({
         return;
       }
       imported.push({
-        id: csvField(record, ["id", "idcliente"]) || code,
+        id: csvField(record, ["id", "idcliente"]) || (code ? clients.find(c => c.code.toUpperCase() === code.toUpperCase())?.id : undefined) || crypto.randomUUID(),
         code,
         name,
         phone:
@@ -10482,18 +10479,27 @@ function AnalystApp({
       throw new Error(
         "No se encontraron filas válidas. Revisa cliente y mercado.",
       );
+    let saved = 0;
     const next = [...clients];
-    imported.forEach((item) => {
-      const index = next.findIndex(
-        (current) => current.id === item.id || current.code === item.code,
-      );
-      if (index >= 0) next[index] = { ...next[index], ...item };
-      else next.push(item);
-    });
+    for (const item of imported) {
+      const existing = next.find(c => c.id === item.id);
+      if (existing && (existing.name.trim().toUpperCase() !== item.name.trim().toUpperCase() || existing.marketId !== item.marketId)) {
+        skipped += 1;
+        continue;
+      }
+      try {
+        const payload = await adminRequest("/clients", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({client:item})});
+        const confirmed = payload.client;
+        if (!confirmed) throw new Error("Cliente no confirmado");
+        const pos = next.findIndex(c => c.id === confirmed.id);
+        if (pos >= 0) next[pos] = confirmed;
+        else next.push(confirmed);
+        saved++;
+      } catch { skipped++; }
+    }
     setClients(next);
     writeStore("bt-clients", next);
-    await persistImportedSnapshot({ clients: next });
-    return `${imported.length} clientes importados${skipped ? ` · ${skipped} filas omitidas` : ""}`;
+    return `${saved} clientes confirmados · ${skipped} filas omitidas o rechazadas`;
   };
   const importClients = async (file: File) => {
     setSyncing(true);
@@ -10662,6 +10668,14 @@ function AnalystApp({
     collection: EditableRecord["collection"],
     record: object,
   ) => setRecordEdit({ collection, record: { ...record } });
+  const toggleRecordStatus = async (collection: "markets" | "users", record: {id:string; status:string}) => {
+    const status = record.status === "ACTIVO" ? "INACTIVO" : "ACTIVO";
+    if (!window.confirm(status === "INACTIVO" ? "¿Inhabilitar sin eliminar historial?" : "¿Habilitar registro?")) return;
+    try {
+      await adminRequest(`/records/${collection}/${encodeURIComponent(record.id)}`, {method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify({record:{id:record.id,status}})});
+      notify("Estado actualizado");
+    } catch(error) { notify(error instanceof Error ? error.message : "No se pudo actualizar",true); }
+  };
   const deleteRecord = async (
     collection: EditableRecord["collection"],
     record: { id: string },
@@ -11356,10 +11370,10 @@ function AnalystApp({
                       </Btn>
                       <Btn
                         variant="danger"
-                        onClick={() => deleteRecord("markets", market)}
+                        onClick={() => toggleRecordStatus("markets", market)}
                         testId={`button-delete-market-${market.id}`}
                       >
-                        <Trash2 /> Eliminar
+                        {market.status === "ACTIVO" ? "Inhabilitar" : "Habilitar"}
                       </Btn>
                     </span>
                   </div>
@@ -11446,9 +11460,9 @@ function AnalystApp({
                       </Btn>
                       <Btn
                         variant="danger"
-                        onClick={() => deleteRecord("users", user)}
+                        onClick={() => toggleRecordStatus("users", user)}
                       >
-                        <Trash2 /> Eliminar
+                        {user.status === "ACTIVO" ? "Inhabilitar" : "Habilitar"}
                       </Btn>
                     </span>
                   </article>
@@ -11543,10 +11557,10 @@ function AnalystApp({
                         </Btn>
                         <Btn
                           variant="danger"
-                          onClick={() => deleteClient(client)}
+                          onClick={() => void saveClientEdit({...client,status:client.status === "ACTIVO" ? "INACTIVO" : "ACTIVO"})}
                           testId={`button-delete-client-${client.id}`}
                         >
-                          <Trash2 /> Eliminar
+                          {client.status === "ACTIVO" ? "Inhabilitar" : "Habilitar"}
                         </Btn>
                       </span>
                     </article>
@@ -11649,11 +11663,11 @@ function AnalystApp({
                         <Btn
                           variant="danger"
                           onClick={() =>
-                            deleteCatalogRecord("products", product.sku, product.product)
+                            saveCatalogProduct({...product,status:product.status === "INACTIVO" ? "ACTIVO" : "INACTIVO"})
                           }
                           testId={`button-delete-brand-${product.sku}`}
                         >
-                          <Trash2 /> Retirar
+                          {product.status === "INACTIVO" ? "Habilitar" : "Inhabilitar"}
                         </Btn>
                       </span>
                     </article>
@@ -11731,14 +11745,10 @@ function AnalystApp({
                         <Btn
                           variant="danger"
                           onClick={() =>
-                            deleteCatalogRecord(
-                              "categories",
-                              category.id,
-                              category.name,
-                            )
+                            saveCatalogCategory({...category,status:category.status === "ACTIVO" ? "INACTIVO" : "ACTIVO"})
                           }
                         >
-                          <Trash2 /> Eliminar
+                          {category.status === "ACTIVO" ? "Inhabilitar" : "Habilitar"}
                         </Btn>
                       </span>
                     </article>
@@ -12812,8 +12822,7 @@ function PromoterApp({
       : [];
   const selectableMarkets = markets.filter(
     (market) =>
-      market.status === "ACTIVO" &&
-      (administrative || assignedMarketIds.includes(market.id)),
+      (administrative ? market.status === "ACTIVO" || market.id === administrative.marketId : assignedMarketIds.includes(market.id)),
   );
   const [selectedMarketId, setSelectedMarketId] = useState(
     administrative?.marketId || "",
@@ -12860,8 +12869,7 @@ function PromoterApp({
   const available = clients.filter(
     (client) =>
       client.marketId === selectedMarketId &&
-      client.status === "ACTIVO" &&
-      (!promoterAssignment || promoterAssignment.clientIds.includes(client.id)),
+      (promoterAssignment ? promoterAssignment.clientIds.includes(client.id) : client.status === "ACTIVO" || client.id === user.clientId || client.id === administrative?.clientId),
   );
   const selectedMarket = selectableMarkets.find(
     (market) => market.id === selectedMarketId,

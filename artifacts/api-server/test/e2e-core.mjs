@@ -482,8 +482,20 @@ try {
       },
     }),
   });
-  if (deactivateLinkedWarehouse.status !== 409)
-    throw new Error("Linked warehouse deactivation was not blocked.");
+  if (!deactivateLinkedWarehouse.ok)
+    throw new Error("Linked warehouse deactivation failed.");
+  const inactiveWarehouse = await pool.query("SELECT status,stock FROM warehouses WHERE id='ALM-E2E'");
+  if (inactiveWarehouse.rows[0].status !== "INACTIVO" ||
+      Number(inactiveWarehouse.rows[0].stock.AVENA) !== Number(sourceAfterTransferEdit.rows[0].stock.AVENA))
+    throw new Error("Warehouse deactivation changed stock or did not persist status.");
+  await request("/app-storage/warehouses", {
+    method: "POST", headers: adminHeaders,
+    body: JSON.stringify({warehouse:{id:"ALM-E2E",name:"ALMACEN E2E",region:"LIMA",department:"LIMA",province:"LIMA",district:"LIMA",status:"ACTIVO"}}),
+  });
+  const reactivatedWarehouse = await pool.query("SELECT status,stock FROM warehouses WHERE id='ALM-E2E'");
+  if (reactivatedWarehouse.rows[0].status !== "ACTIVO" ||
+      Number(reactivatedWarehouse.rows[0].stock.AVENA) !== Number(sourceAfterTransferEdit.rows[0].stock.AVENA))
+    throw new Error("Warehouse reactivation changed stock or did not persist status.");
 
   const deleteOperationalWarehouse = await fetch(base + "/app-storage/warehouses/ALM-E2E", {
     method: "DELETE",
