@@ -2198,11 +2198,11 @@ async function warehouseForMarket(db: QueryClient, marketId: string) {
   const marketData = isRecord(marketResult.rows[0]?.data) ? marketResult.rows[0].data : {};
   const directWarehouseId = value(marketData, "warehouseId");
   if (directWarehouseId) {
-    const direct = await db.query("SELECT id,name,stock,data FROM warehouses WHERE id=$1 AND status='ACTIVO' LIMIT 1", [directWarehouseId]);
-    if (!direct.rows.length) throw new Error("El almacén asignado al mercado no está activo o no existe.");
+    const direct = await db.query("SELECT id,name,stock,data FROM warehouses WHERE id=$1 LIMIT 1", [directWarehouseId]);
+    if (!direct.rows.length) throw new Error("El almacén asignado al mercado no existe.");
     return direct.rows[0];
   }
-  const legacy = await db.query("SELECT id,name,stock,data FROM warehouses WHERE status='ACTIVO' AND $1 = ANY(market_ids) LIMIT 2", [marketId]);
+  const legacy = await db.query("SELECT id,name,stock,data FROM warehouses WHERE $1 = ANY(market_ids) LIMIT 2", [marketId]);
   if (!legacy.rows.length) throw new Error("El mercado no tiene almacén asignado.");
   if (legacy.rows.length > 1) throw new Error("El mercado está asignado a más de un almacén.");
   return legacy.rows[0];
@@ -3277,15 +3277,7 @@ router.post("/app-storage/warehouses", async (req, res): Promise<void> => {
     const stock = isRecord(existing.rows[0]?.stock) ? existing.rows[0].stock : {};
     const status = value(input, "status") === "INACTIVO" ? "INACTIVO" : "ACTIVO";
 
-    if (status === "INACTIVO") {
-      const linkedMarkets = await db.query(
-        "SELECT id FROM markets WHERE status='ACTIVO' AND data->>'warehouseId'=$1 LIMIT 1",
-        [id],
-      );
-      if (linkedMarkets.rows.length)
-        throw new Error("Reasigna los Mercados activos antes de desactivar este almacén.");
-    }
-
+    // Existing market links remain operational; new links require an active warehouse.
     const warehouse = {
       ...input,
       id,
