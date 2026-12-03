@@ -7494,7 +7494,7 @@ function AssignmentModule({
       saved?.marketIds || (promoter?.marketId ? [promoter.marketId] : []);
     setSelectedMarketIds(
       marketIds.filter((marketId) =>
-        activeMarkets.some((market) => market.id === marketId),
+        markets.some((market) => market.id === marketId),
       ),
     );
     if (promoter?.role === "COORDINADOR") {
@@ -10425,8 +10425,7 @@ function AnalystApp({
   const mergeImportedClients = async (records: Record<string, string>[]) => {
     const imported: Client[] = [];
     let skipped = 0;
-    const importId = Date.now();
-    records.forEach((record, index) => {
+    records.forEach((record) => {
       const name = csvField(record, [
         "cliente",
         "nombre",
@@ -10451,8 +10450,7 @@ function AnalystApp({
         return;
       }
       const code =
-        csvField(record, ["codigo", "code", "codigocliente"]) ||
-        `CLI-${String(clients.length + index + 1).padStart(6, "0")}`;
+        csvField(record, ["codigo", "code", "codigocliente"]);
       const rawCategory = csvField(record, ["categoria", "category"])
         .trim()
         .toUpperCase();
@@ -10467,7 +10465,7 @@ function AnalystApp({
         return;
       }
       imported.push({
-        id: csvField(record, ["id", "idcliente"]) || code,
+        id: csvField(record, ["id", "idcliente"]) || (code ? clients.find(c => c.code.toUpperCase() === code.toUpperCase())?.id : undefined) || crypto.randomUUID(),
         code,
         name,
         phone:
@@ -10482,18 +10480,26 @@ function AnalystApp({
       throw new Error(
         "No se encontraron filas válidas. Revisa cliente y mercado.",
       );
+    let saved = 0;
     const next = [...clients];
-    imported.forEach((item) => {
-      const index = next.findIndex(
-        (current) => current.id === item.id || current.code === item.code,
-      );
-      if (index >= 0) next[index] = { ...next[index], ...item };
-      else next.push(item);
-    });
+    for (const item of imported) {
+      const existing = next.find(c => c.id === item.id);
+      if (existing && (existing.name.trim().toUpperCase() !== item.name.trim().toUpperCase() || existing.marketId !== item.marketId)) {
+        skipped += 1;
+        continue;
+      }
+      try {
+        const payload = await adminRequest("/clients", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({client:item})});
+        if (!payload.client) throw new Error("Cliente no confirmado");
+        const pos = next.findIndex(c => c.id === payload.client.id);
+        if (pos >= 0) next[pos] = payload.client;
+        else next.push(payload.client);
+        saved++;
+      } catch { skipped++; }
+    }
     setClients(next);
     writeStore("bt-clients", next);
-    await persistImportedSnapshot({ clients: next });
-    return `${imported.length} clientes importados${skipped ? ` · ${skipped} filas omitidas` : ""}`;
+    return `${saved} clientes confirmados · ${skipped} filas omitidas o rechazadas`;
   };
   const importClients = async (file: File) => {
     setSyncing(true);
@@ -12812,8 +12818,7 @@ function PromoterApp({
       : [];
   const selectableMarkets = markets.filter(
     (market) =>
-      market.status === "ACTIVO" &&
-      (administrative || assignedMarketIds.includes(market.id)),
+      (administrative ? market.status === "ACTIVO" || market.id === administrative.marketId : assignedMarketIds.includes(market.id)),
   );
   const [selectedMarketId, setSelectedMarketId] = useState(
     administrative?.marketId || "",
@@ -12860,8 +12865,7 @@ function PromoterApp({
   const available = clients.filter(
     (client) =>
       client.marketId === selectedMarketId &&
-      client.status === "ACTIVO" &&
-      (!promoterAssignment || promoterAssignment.clientIds.includes(client.id)),
+      (promoterAssignment ? promoterAssignment.clientIds.includes(client.id) : client.status === "ACTIVO" || client.id === user.clientId || client.id === administrative?.clientId),
   );
   const selectedMarket = selectableMarkets.find(
     (market) => market.id === selectedMarketId,
