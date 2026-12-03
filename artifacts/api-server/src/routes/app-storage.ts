@@ -5288,22 +5288,23 @@ router.post("/app-storage/admin/clients", async (req, res): Promise<void> => {
   const db = await pool.connect();
   try {
     await db.query("BEGIN");
+    await db.query("LOCK TABLE clients IN SHARE ROW EXCLUSIVE MODE");
+    const prior = await db.query("SELECT market_id,data FROM clients WHERE id=$1", [id]);
+    const previous = prior.rows[0];
     const marketExists = await db.query(
-      "SELECT id FROM markets WHERE id=$1 LIMIT 1",
-      [clientRecord.marketId],
+      "SELECT id FROM markets WHERE id=$1 AND (status='ACTIVO' OR id=$2) LIMIT 1",
+      [clientRecord.marketId, previous?.market_id || ""],
     );
     if (!marketExists.rows.length)
       throw new Error("Selecciona un Mercado activo.");
 
     const categoryExists = await db.query(
-      "SELECT id FROM client_categories WHERE id=$1 LIMIT 1",
-      [category],
+      "SELECT id FROM client_categories WHERE id=$1 AND (status='ACTIVO' OR id=$2) LIMIT 1",
+      [category, previous?.data?.category || ""],
     );
     if (!categoryExists.rows.length)
       throw new Error("Selecciona una categoría activa del catálogo.");
 
-    // Serialize catalog writes, including legacy snapshot imports.
-    await db.query("LOCK TABLE clients IN SHARE ROW EXCLUSIVE MODE");
     const existing = await db.query("SELECT code FROM clients WHERE id=$1", [id]);
     if (existing.rows.length) {
       code = String(existing.rows[0].code);
