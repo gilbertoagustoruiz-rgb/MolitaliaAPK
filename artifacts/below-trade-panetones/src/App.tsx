@@ -10668,6 +10668,14 @@ function AnalystApp({
     collection: EditableRecord["collection"],
     record: object,
   ) => setRecordEdit({ collection, record: { ...record } });
+  const toggleRecordStatus = async (collection: "markets" | "users", record: {id:string; status:string}) => {
+    const status = record.status === "ACTIVO" ? "INACTIVO" : "ACTIVO";
+    if (!window.confirm(status === "INACTIVO" ? "¿Inhabilitar sin eliminar historial?" : "¿Habilitar registro?")) return;
+    try {
+      await adminRequest(`/records/${collection}/${encodeURIComponent(record.id)}`, {method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify({record:{id:record.id,status}})});
+      notify("Estado actualizado");
+    } catch(error) { notify(error instanceof Error ? error.message : "No se pudo actualizar",true); }
+  };
   const deleteRecord = async (
     collection: EditableRecord["collection"],
     record: { id: string },
@@ -11362,10 +11370,10 @@ function AnalystApp({
                       </Btn>
                       <Btn
                         variant="danger"
-                        onClick={() => deleteRecord("markets", market)}
+                        onClick={() => toggleRecordStatus("markets", market)}
                         testId={`button-delete-market-${market.id}`}
                       >
-                        <Trash2 /> Eliminar
+                        {market.status === "ACTIVO" ? "Inhabilitar" : "Habilitar"}
                       </Btn>
                     </span>
                   </div>
@@ -11452,9 +11460,9 @@ function AnalystApp({
                       </Btn>
                       <Btn
                         variant="danger"
-                        onClick={() => deleteRecord("users", user)}
+                        onClick={() => toggleRecordStatus("users", user)}
                       >
-                        <Trash2 /> Eliminar
+                        {user.status === "ACTIVO" ? "Inhabilitar" : "Habilitar"}
                       </Btn>
                     </span>
                   </article>
@@ -11549,10 +11557,10 @@ function AnalystApp({
                         </Btn>
                         <Btn
                           variant="danger"
-                          onClick={() => deleteClient(client)}
+                          onClick={() => void saveClientEdit({...client,status:client.status === "ACTIVO" ? "INACTIVO" : "ACTIVO"})}
                           testId={`button-delete-client-${client.id}`}
                         >
-                          <Trash2 /> Eliminar
+                          {client.status === "ACTIVO" ? "Inhabilitar" : "Habilitar"}
                         </Btn>
                       </span>
                     </article>
@@ -11655,11 +11663,11 @@ function AnalystApp({
                         <Btn
                           variant="danger"
                           onClick={() =>
-                            deleteCatalogRecord("products", product.sku, product.product)
+                            saveCatalogProduct({...product,status:product.status === "INACTIVO" ? "ACTIVO" : "INACTIVO"})
                           }
                           testId={`button-delete-brand-${product.sku}`}
                         >
-                          <Trash2 /> Retirar
+                          {product.status === "INACTIVO" ? "Habilitar" : "Inhabilitar"}
                         </Btn>
                       </span>
                     </article>
@@ -11737,14 +11745,10 @@ function AnalystApp({
                         <Btn
                           variant="danger"
                           onClick={() =>
-                            deleteCatalogRecord(
-                              "categories",
-                              category.id,
-                              category.name,
-                            )
+                            saveCatalogCategory({...category,status:category.status === "ACTIVO" ? "INACTIVO" : "ACTIVO"})
                           }
                         >
-                          <Trash2 /> Eliminar
+                          {category.status === "ACTIVO" ? "Inhabilitar" : "Habilitar"}
                         </Btn>
                       </span>
                     </article>
