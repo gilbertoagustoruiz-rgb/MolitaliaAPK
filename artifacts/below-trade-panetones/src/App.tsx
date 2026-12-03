@@ -10490,10 +10490,11 @@ function AnalystApp({
       }
       try {
         const payload = await adminRequest("/clients", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({client:item})});
-        if (!payload.client) throw new Error("Cliente no confirmado");
-        const pos = next.findIndex(c => c.id === payload.client.id);
-        if (pos >= 0) next[pos] = payload.client;
-        else next.push(payload.client);
+        const confirmed = payload.client;
+        if (!confirmed) throw new Error("Cliente no confirmado");
+        const pos = next.findIndex(c => c.id === confirmed.id);
+        if (pos >= 0) next[pos] = confirmed;
+        else next.push(confirmed);
         saved++;
       } catch { skipped++; }
     }
