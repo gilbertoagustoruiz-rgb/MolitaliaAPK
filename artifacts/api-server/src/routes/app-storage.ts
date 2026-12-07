@@ -1027,6 +1027,12 @@ async function createAutomaticClosuresForDay(day: string) {
         automatic: true,
       });
       await upsertRecord(client as unknown as QueryClient, "closures", closure);
+      // Degustación declarada en la Entrada del día: se suma al cierre automático.
+      const declaredAtEntry = await linkEntryTastingToClosure(
+        client as unknown as QueryClient, String(closure.id), promoterId, marketId, String(closure.date),
+      );
+      if (declaredAtEntry.size)
+        await recalculateDegustacionClosure(client as unknown as QueryClient, promoterId, marketId, String(closure.date));
       created += 1;
     }
     await client.query("COMMIT");
@@ -1673,10 +1679,15 @@ async function syncSnapshot(
               tastingUsed: 0, tasting900g: 0, tasting85g: 0, leads: 0,
               closureType: "MANUAL", date, status: "SINCRONIZADA",
             });
+            // Lo declarado en la Entrada del día se suma a este cierre.
+            const declaredAtEntry = await linkEntryTastingToClosure(
+              client as unknown as QueryClient, closureId, promoterId, marketId, date.toISOString(),
+            );
             for (const [suffix, productId, label] of [
               ["900G", "PANETON_900G", "Panetón 900 g"],
               ["85G", "PANETON_85G", "Panetón 85 g"],
             ]) {
+              if (declaredAtEntry.has(productId)) continue;
               await upsertRecord(client as unknown as QueryClient, "movements", {
                 id: `DEG-${attendanceId}-${suffix}`, marketId,
                 kind: "DEGUSTACION", quantity: 0,
@@ -1686,6 +1697,8 @@ async function syncSnapshot(
                 date, status: "SINCRONIZADA",
               });
             }
+            if (declaredAtEntry.size)
+              await recalculateDegustacionClosure(client as unknown as QueryClient, promoterId, marketId, date.toISOString());
           }
           if (isNewRecord && name === "sales") {
             // La zona se decide con el mercado guardado en la base (no con lo que
@@ -2269,6 +2282,41 @@ async function restoreWarehouseStockMovements(db: QueryClient, referenceId: stri
   return restored;
 }
 
+// Degustación declarada en la primera Entrada del día: al cerrar la jornada (Salida manual
+// o cierre automático) se vincula al cierre para que sume en tasting_used / leads.
+// Devuelve las presentaciones ya declaradas, para no crear consumos en cero duplicados.
+async function linkEntryTastingToClosure(
+  db: QueryClient,
+  closureId: string,
+  promoterId: string,
+  marketId: string,
+  closureDate: string,
+): Promise<Set<string>> {
+  const linked = new Set<string>();
+  if (!closureId || !promoterId || !marketId || !closureDate) return linked;
+  const limaDay = new Date(closureDate).toLocaleDateString("en-CA", { timeZone: "America/Lima" });
+  const rows = await db.query(
+    `SELECT id,data FROM inventory_movements
+      WHERE kind='DEGUSTACION'
+        AND market_id=$1
+        AND COALESCE(data->>'promoterId',data->>'actorId','')=$2
+        AND data->>'origin'='ENTRADA'
+        AND COALESCE(data->>'closureId','')=''
+        AND movement_date >= $3::timestamptz
+        AND movement_date <= $4::timestamptz + interval '1 minute'`,
+    [marketId, promoterId, `${limaDay}T00:00:00-05:00`, closureDate],
+  );
+  for (const row of rows.rows) {
+    const data = isRecord(row.data) ? row.data : {};
+    linked.add(value(data, "degustacionProductId"));
+    await db.query(
+      "UPDATE inventory_movements SET data = COALESCE(data,'{}'::jsonb) || jsonb_build_object('closureId',$2::text), updated_at=now() WHERE id=$1",
+      [row.id, closureId],
+    );
+  }
+  return linked;
+}
+
 async function recalculateDegustacionClosure(
   db: QueryClient,
   promoterId: string,
@@ -2298,9 +2346,12 @@ async function recalculateDegustacionClosure(
       WHERE kind='DEGUSTACION'
         AND market_id=$1
         AND COALESCE(data->>'promoterId',data->>'actorId','')=$2
-        AND movement_date BETWEEN $3::timestamptz - interval '1 minute'
-                              AND $3::timestamptz + interval '1 minute'`,
-    [marketId, promoterId, closureDate],
+        AND (
+          movement_date BETWEEN $3::timestamptz - interval '1 minute'
+                            AND $3::timestamptz + interval '1 minute'
+          OR data->>'closureId' = $4
+        )`,
+    [marketId, promoterId, closureDate, String(closure.id)],
   );
 
   let tasting900g = 0;

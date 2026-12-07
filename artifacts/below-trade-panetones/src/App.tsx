@@ -12907,6 +12907,10 @@ function PromoterApp({
   const [markPhotoUrl, setMarkPhotoUrl] = useState("");
   const [markPhotoUploading, setMarkPhotoUploading] = useState(false);
   const [attendanceSaving, setAttendanceSaving] = useState(false);
+  // Degustación en la primera Entrada del día: "¿Usarás hoy Panetón?"
+  const [tastingPrompt, setTastingPrompt] = useState<null | "ASK" | "DETAIL">(null);
+  const [tasting900Input, setTasting900Input] = useState("0");
+  const [tasting85Input, setTasting85Input] = useState("0");
   const [search, setSearch] = useState("");
   const [modeFilter, setModeFilter] = useState<
     "TODO" | "UNIDADES" | "PLANCHAS"
@@ -13845,6 +13849,32 @@ function PromoterApp({
         status: syncStatus(),
       };
 
+      // Degustación declarada en la primera Entrada: se registra junto con la marcación
+      // y descuenta del Almacén del mercado (el servidor valida máximo 2 / 8).
+      const entryTastingMovements: InventoryMovement[] =
+        type === "ENTRADA"
+          ? ([
+              ["900G", "PANETON_900G", "Panetón 900 g", tasting900g],
+              ["85G", "PANETON_85G", "Panetón 85 g", tasting85g],
+            ] as const)
+              .filter(([, , , quantity]) => quantity > 0)
+              .map(([suffix, productId, label, quantity]) => ({
+                id: `DEG-${id}-${suffix}`,
+                marketId: selectedMarketId,
+                kind: "DEGUSTACION" as const,
+                quantity,
+                actorId: user.id,
+                actorName: user.name,
+                promoterId: user.id,
+                degustacionProductId: productId,
+                degustacionProductLabel: label,
+                origin: "ENTRADA",
+                attendanceId: id,
+                date: now.toISOString(),
+                status: syncStatus(),
+              }))
+          : [];
+
       let savedItem: Attendance = item;
       let confirmedOnline = false;
       let confirmedSnapshot: Partial<CloudSnapshot> | undefined;
@@ -13856,7 +13886,10 @@ function PromoterApp({
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            snapshot: { attendance: [item] },
+            snapshot: {
+              attendance: [item],
+              ...(entryTastingMovements.length ? { movements: entryTastingMovements } : {}),
+            },
             compactAttendance: true,
             catalogRevision:
               safeStorageGet(CATALOG_REVISION_STORE_KEY) || undefined,
@@ -13890,6 +13923,19 @@ function PromoterApp({
       ];
       setAttendance(next);
       writeStore("bt-attendance", next);
+
+      if (entryTastingMovements.length) {
+        const savedTasting = entryTastingMovements.map((movement) => ({
+          ...movement,
+          status: confirmedOnline ? "SINCRONIZADA" : movement.status,
+        })) as InventoryMovement[];
+        const nextMovements = [
+          ...savedTasting,
+          ...movements.filter((movement) => !savedTasting.some((saved) => saved.id === movement.id)),
+        ];
+        setMovements(nextMovements);
+        writeStore("bt-inventory-movements", nextMovements);
+      }
 
       if (type === "SALIDA") {
         const tastingMovements: InventoryMovement[] = confirmedSnapshot?.movements?.filter(
@@ -14042,8 +14088,29 @@ function PromoterApp({
       );
       return;
     }
-    // La salida registra automáticamente 0 panetones y 0 contactos.
+    // Primera marcación del día (Entrada): se pregunta si usará Panetón en degustación.
+    if (markType === "ENTRADA" && todayAttendance.length === 0) {
+      setTasting900Input("0");
+      setTasting85Input("0");
+      setTastingPrompt("ASK");
+      return;
+    }
+    // La salida registra automáticamente 0 panetones y 0 contactos (o lo declarado en la Entrada).
     void finalizeAttendance();
+  };
+  const confirmEntryTasting = () => {
+    const paneton900g = Math.trunc(Number(tasting900Input) || 0);
+    const paneton85g = Math.trunc(Number(tasting85Input) || 0);
+    if (paneton900g < 0 || paneton85g < 0 || paneton900g > 2 || paneton85g > 8) {
+      notify("Máximo por registro: Panetón 900 g hasta 2 y Panetón 85 g hasta 8.", true);
+      return;
+    }
+    if (paneton900g + paneton85g < 1) {
+      notify("Indica cuántos Panetones usarás, o responde No.", true);
+      return;
+    }
+    setTastingPrompt(null);
+    void finalizeAttendance({ paneton900g, paneton85g, contacts: 0 });
   };
   // Misma normalización para el campo y para los botones − / + (media plancha en minis).
   const planchaHalfEligible = isMiniHalfPlanchaProduct(
@@ -15137,6 +15204,66 @@ function PromoterApp({
                   uploading={markPhotoUploading}
                 />
               </div>
+              {tastingPrompt && (
+                <Modal
+                  title="Degustación"
+                  detail={tastingPrompt === "ASK" ? "Primera marcación del día" : "Indica cuántos Panetones usarás hoy en degustación."}
+                  close={() => setTastingPrompt(null)}
+                >
+                  {tastingPrompt === "ASK" ? (
+                    <div className="tasting-ask" data-testid="tasting-ask">
+                      <p className="tasting-question">¿Usarás hoy Panetón?</p>
+                      <div className="modal-actions">
+                        <Btn
+                          variant="outline"
+                          testId="button-tasting-no"
+                          onClick={() => {
+                            setTastingPrompt(null);
+                            void finalizeAttendance();
+                          }}
+                        >
+                          No
+                        </Btn>
+                        <Btn testId="button-tasting-yes" onClick={() => setTastingPrompt("DETAIL")}>
+                          Sí
+                        </Btn>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="tasting-detail" data-testid="tasting-detail">
+                      {([
+                        ["PANETON_900G", "Panetón 900 g", 2, tasting900Input, setTasting900Input, "input-tasting-900g"],
+                        ["PANETON_85G", "Panetón 85 g", 8, tasting85Input, setTasting85Input, "input-tasting-85g"],
+                      ] as const).map(([itemId, label, max, valueInput, setValue, testId]) => (
+                        <label className="field" key={itemId}>
+                          <span>
+                            {label} · máximo {max} por registro
+                          </span>
+                          <input
+                            type="number"
+                            inputMode="numeric"
+                            min={0}
+                            max={max}
+                            step={1}
+                            value={valueInput}
+                            onChange={(event) => setValue(event.target.value)}
+                            data-testid={testId}
+                          />
+                          <small>Disponible en almacén: {warehouseTastingStock[itemId]}</small>
+                        </label>
+                      ))}
+                      <div className="modal-actions">
+                        <Btn variant="outline" onClick={() => setTastingPrompt("ASK")}>
+                          Volver
+                        </Btn>
+                        <Btn testId="button-tasting-confirm" disabled={attendanceSaving} onClick={confirmEntryTasting}>
+                          <CheckCircle2 /> Guardar entrada
+                        </Btn>
+                      </div>
+                    </div>
+                  )}
+                </Modal>
+              )}
               <div className="dark-actions">
                 <Btn variant="outline" onClick={() => setView("LISTA")}>
                   Cancelar
