@@ -3616,6 +3616,63 @@ async function warehouseTastingSummary(db: QueryClient, warehouseId: string, fro
   };
 }
 
+// Promotores activos que todavía no marcaron Entrada hoy (hora de Lima). Solo Admin/Analista.
+// La app lo consulta cada hora de 7:00 a 19:00 para mostrar la alerta "Sin marcación hoy".
+router.get("/app-storage/attendance/missing", async (req, res): Promise<void> => {
+  const actor = await authorizedTradeActor(req);
+  if (!actor) return void res.status(403).json({ message: "Solo Admin o Analista puede ver la asistencia pendiente." });
+  try {
+    const now = new Date();
+    const { day, hour, minute } = campaignDateParts(now);
+    const bounds = campaignDayBounds(day);
+    const promoters = await pool.query(
+      `SELECT id,dni,role,data FROM users
+        WHERE status='ACTIVO' AND role IN ('PROMOTOR','PROMOTOR ROTATIVO','PROMOTOR PERMANENTE')`,
+    );
+    const marked = await pool.query(
+      `SELECT promoter_id,MIN(event_date) AS first_entry FROM attendance
+        WHERE event_type='ENTRADA' AND event_date >= $1::timestamptz AND event_date <= $2::timestamptz
+        GROUP BY promoter_id`,
+      [bounds.start, bounds.end],
+    );
+    const markedIds = new Set(marked.rows.map((row) => String(row.promoter_id)));
+    const assignments = await pool.query("SELECT promoter_id,market_ids FROM assignments");
+    const marketIdsByPromoter = new Map<string, string[]>(
+      assignments.rows.map((row) => [String(row.promoter_id), Array.isArray(row.market_ids) ? row.market_ids.map(String) : []]),
+    );
+    const markets = await pool.query("SELECT id,data FROM markets");
+    const marketName = new Map<string, string>(
+      markets.rows.map((row) => [String(row.id), value(isRecord(row.data) ? row.data : {}, "name") || String(row.id)]),
+    );
+    const missing = promoters.rows
+      .filter((row) => !markedIds.has(String(row.id)))
+      .map((row) => {
+        const data = isRecord(row.data) ? row.data : {};
+        const marketIds = marketIdsByPromoter.get(String(row.id)) || (value(data, "marketId") ? [value(data, "marketId")] : []);
+        return {
+          id: String(row.id),
+          dni: String(row.dni || value(data, "dni")),
+          name: value(data, "name") || String(row.id),
+          role: value(data, "roleLabel") || String(row.role || ""),
+          phone: value(data, "phone"),
+          markets: marketIds.map((id) => marketName.get(id) || id),
+        };
+      })
+      .sort((a, b) => a.name.localeCompare(b.name, "es"));
+    res.json({
+      day,
+      time: `${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}`,
+      generatedAt: now.toISOString(),
+      totalActive: promoters.rows.length,
+      markedCount: promoters.rows.length - missing.length,
+      missingCount: missing.length,
+      missing,
+    });
+  } catch (error) {
+    res.status(500).json({ message: error instanceof Error ? error.message : "No se pudo consultar la asistencia." });
+  }
+});
+
 router.get("/app-storage/warehouses/:id/tasting-summary", async (req, res): Promise<void> => {
   const actor = await authorizedWarehouseActor(req);
   if (!actor) return void res.status(403).json({ message: "Solo Admin o Analista puede regularizar degustaciones." });

@@ -9527,6 +9527,184 @@ function AnalystToday({
   );
 }
 
+// Alerta "Sin marcación hoy": promotores activos que aún no marcaron Entrada (hora de Lima).
+// Se consulta al abrir el panel y cada hora en punto de 7:00 a 19:00; en esas horas avisa con un mensaje
+// (y una notificación del navegador si se activó).
+type MissingAttendancePromoter = { id: string; dni: string; name: string; role: string; phone?: string; markets: string[] };
+type MissingAttendanceReport = {
+  day: string;
+  time: string;
+  generatedAt: string;
+  totalActive: number;
+  markedCount: number;
+  missingCount: number;
+  missing: MissingAttendancePromoter[];
+};
+const MISSING_ALERT_FIRST_HOUR = 7;
+const MISSING_ALERT_LAST_HOUR = 19;
+function limaHourNow() {
+  return Number(new Intl.DateTimeFormat("en-US", { timeZone: "America/Lima", hour: "2-digit", hourCycle: "h23" }).format(new Date()));
+}
+function MissingAttendanceAlert({ user, notify }: { user: AppUser; notify: (message: string, error?: boolean) => void }) {
+  const [report, setReport] = useState<MissingAttendanceReport | null>(null);
+  const [open, setOpen] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [query, setQuery] = useState("");
+  const [browserAlerts, setBrowserAlerts] = useState(
+    () => typeof Notification !== "undefined" && Notification.permission === "granted",
+  );
+  const load = async (announce: boolean) => {
+    setLoading(true);
+    try {
+      const response = await fetch("/api/app-storage/attendance/missing", {
+        headers: { "x-admin-dni": user.dni, "x-admin-key": sessionAdminKey(user) },
+      });
+      const payload = (await response.json().catch(() => ({}))) as MissingAttendanceReport & { message?: string };
+      if (!response.ok) throw new Error(payload.message || "No se pudo consultar la asistencia.");
+      setReport(payload);
+      if (announce) {
+        const text = payload.missingCount
+          ? `Alerta ${payload.time}: ${payload.missingCount} de ${payload.totalActive} promotores activos aún no marcan asistencia.`
+          : `Alerta ${payload.time}: todos los promotores activos ya marcaron asistencia.`;
+        notify(text, payload.missingCount > 0);
+        if (typeof Notification !== "undefined" && Notification.permission === "granted") {
+          try {
+            new Notification("Sin marcación de asistencia", { body: text });
+          } catch {
+            /* algunos navegadores no permiten Notification fuera de un service worker */
+          }
+        }
+      }
+    } catch (error) {
+      if (announce) notify(error instanceof Error ? error.message : "No se pudo consultar la asistencia.", true);
+    } finally {
+      setLoading(false);
+    }
+  };
+  useEffect(() => {
+    void load(false);
+    let timer: number | undefined;
+    const schedule = () => {
+      const now = new Date();
+      const next = new Date(now);
+      next.setMinutes(0, 5, 0);
+      next.setHours(now.getHours() + 1);
+      timer = window.setTimeout(() => {
+        const hour = limaHourNow();
+        void load(hour >= MISSING_ALERT_FIRST_HOUR && hour <= MISSING_ALERT_LAST_HOUR);
+        schedule();
+      }, next.getTime() - now.getTime());
+    };
+    schedule();
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user.id]);
+  const enableBrowserAlerts = async () => {
+    if (typeof Notification === "undefined") {
+      notify("Este navegador no permite notificaciones.", true);
+      return;
+    }
+    const permission = await Notification.requestPermission();
+    setBrowserAlerts(permission === "granted");
+    notify(permission === "granted" ? "Avisos del navegador activados (cada hora de 7:00 a 19:00)." : "No se activaron los avisos del navegador.", permission !== "granted");
+  };
+  const filtered = (report?.missing || []).filter((item) => {
+    const q = query.trim().toLowerCase();
+    if (!q) return true;
+    return [item.name, item.dni, item.role, ...item.markets].join(" ").toLowerCase().includes(q);
+  });
+  const exportCsv = () => {
+    if (!report) return;
+    const rows = [
+      ["Fecha", "Hora de consulta", "Promotor", "DNI", "Rol", "Teléfono", "Mercados asignados"],
+      ...report.missing.map((item) => [report.day, report.time, item.name, item.dni, item.role, item.phone || "", item.markets.join(" / ")]),
+    ];
+    const csv = rows.map((row) => row.map((cell) => `"${String(cell).replace(/"/g, '""')}"`).join(",")).join("\n");
+    const url = URL.createObjectURL(new Blob(["\ufeff" + csv], { type: "text/csv;charset=utf-8" }));
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `sin-marcacion-${report.day}-${report.time.replace(":", "")}.csv`;
+    link.click();
+    URL.revokeObjectURL(url);
+  };
+  if (!report) return null;
+  return (
+    <>
+      <div className={`missing-attendance ${report.missingCount ? "has-missing" : "all-marked"}`} data-testid="missing-attendance-alert">
+        <div>
+          <strong>
+            {report.missingCount
+              ? `${report.missingCount} de ${report.totalActive} promotores activos sin marcar asistencia hoy`
+              : `Todos los promotores activos (${report.totalActive}) marcaron asistencia hoy`}
+          </strong>
+          <small>
+            Marcaron: {report.markedCount} · Actualizado {report.time} · Alerta cada hora de 7:00 a 19:00
+          </small>
+        </div>
+        <div className="missing-attendance-actions">
+          {!browserAlerts && (
+            <Btn variant="outline" onClick={() => void enableBrowserAlerts()} testId="button-enable-attendance-alerts">
+              Activar avisos
+            </Btn>
+          )}
+          {report.missingCount > 0 && (
+            <Btn onClick={() => setOpen(true)} testId="button-missing-attendance">
+              Ver quiénes
+            </Btn>
+          )}
+        </div>
+      </div>
+      {open && (
+        <Modal
+          title="Sin marcación de asistencia hoy"
+          detail={`${report.missingCount} de ${report.totalActive} promotores activos · ${report.day} · actualizado ${report.time}`}
+          close={() => setOpen(false)}
+          className="modal-missing-attendance"
+        >
+          <div className="missing-attendance-tools">
+            <input
+              className="search-input"
+              placeholder="Buscar promotor, DNI o mercado"
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              data-testid="input-missing-search"
+            />
+            <Btn variant="outline" onClick={() => void load(false)} disabled={loading}>
+              {loading ? "Actualizando..." : "Actualizar"}
+            </Btn>
+            <Btn variant="outline" onClick={exportCsv} testId="button-missing-csv">
+              Descargar CSV
+            </Btn>
+          </div>
+          <div className="table-scroll">
+            <table className="data-table" data-testid="missing-attendance-table">
+              <thead>
+                <tr>
+                  <th>Promotor</th>
+                  <th>DNI</th>
+                  <th>Rol</th>
+                  <th>Teléfono</th>
+                  <th>Mercados asignados</th>
+                </tr>
+              </thead>
+              <tbody>
+                {filtered.map((item) => (
+                  <tr key={item.id}>
+                    <td>{item.name}</td>
+                    <td>{item.dni}</td>
+                    <td>{item.role}</td>
+                    <td>{item.phone || "—"}</td>
+                    <td>{item.markets.length ? item.markets.join(", ") : "Sin asignación"}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </Modal>
+      )}
+    </>
+  );
+}
 function AnalystApp({
   user,
   productPrices,
@@ -11239,6 +11417,7 @@ function AnalystApp({
   return (
     <main className="workspace">
       {/* El saludo está en la barra superior, junto a Noche/Día. */}
+      {["ADMIN", "ANALISTA"].includes(user.role) && <MissingAttendanceAlert user={user} notify={notify} />}
       <nav className="tabs tabs-grouped" aria-label="Módulos">
         {analystTabGroups.map((group) => {
           const groupTabs = tabs.filter(([value]) => (analystTabGroupOf[value] || "operacion") === group.id);
