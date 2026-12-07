@@ -5910,3 +5910,18 @@ select:focus-visible,
 .canje-program-sub .canje-program-option { padding: 8px 10px; }
 .canje-program-sub-label { grid-column: 1 / -1; font-size: 11px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; opacity: .7; }
 .canje-program-option:disabled { opacity: .5; cursor: not-allowed; }
+
+/* Degustación en la primera Entrada del día */
+.tasting-question { font-size: 20px; font-weight: 600; margin: 8px 0 16px; text-align: center; }
+.tasting-ask .modal-actions, .tasting-detail .modal-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 12px; }
+.tasting-ask .modal-actions > * { flex: 1; }
+.tasting-detail .field { display: grid; gap: 4px; margin-bottom: 12px; }
+.tasting-detail .field small { opacity: .7; }
+/* Modal de degustación dentro de la vista del promotor: botones y casillas legibles */
+.promoter-page .tasting-ask .btn-outline,
+.promoter-page .tasting-detail .btn-outline { color: hsl(var(--ink)); border-color: hsl(var(--line)); background: transparent; }
+.tasting-detail input[type="number"] {
+  width: 100%; min-height: 44px; padding: 8px 12px; font-size: 18px;
+  border: 1px solid hsl(var(--line)); border-radius: 10px; background: hsl(var(--paper)); color: hsl(var(--ink));
+}
+.tasting-detail .field > span { font-weight: 600; }
