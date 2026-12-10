@@ -14267,8 +14267,9 @@ function PromoterApp({
       );
       return;
     }
-    // Primera marcación del día (Entrada): se pregunta si usará Panetón en degustación.
-    if (markType === "ENTRADA" && todayAttendance.length === 0) {
+    // Cada Entrada abre una jornada nueva (no se permite Entrada con otra activa): siempre se
+    // pregunta si usará Panetón, también al volver a entrar tras una Salida o en otro mercado.
+    if (markType === "ENTRADA") {
       setTasting900Input("0");
       setTasting85Input("0");
       setTastingPrompt("ASK");
@@ -15386,7 +15387,7 @@ function PromoterApp({
               {tastingPrompt && (
                 <Modal
                   title="Degustación"
-                  detail={tastingPrompt === "ASK" ? "Primera marcación del día" : "Indica cuántos Panetones usarás hoy en degustación."}
+                  detail={tastingPrompt === "ASK" ? "Inicio de jornada" : "Indica cuántos Panetones usarás hoy en degustación."}
                   close={() => setTastingPrompt(null)}
                 >
                   {tastingPrompt === "ASK" ? (
