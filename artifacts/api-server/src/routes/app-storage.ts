@@ -197,10 +197,11 @@ function isNoCanjeMarketData(record: StoredRecord) {
 // - por unidad: sin canje;
 // - por planchas (solo minis): 1/2 plancha (24 und) = 2 Avenas; 1 plancha o más
 //   (48 und por plancha) = 4 Avenas fijas. Mezclas con otros productos: escala normal.
-type CanjeExclusion = "MINI_UNIDAD" | "TACNA_MENOS_4";
+type CanjeExclusion = "MINI_UNIDAD" | "TACNA_MENOS_4" | "VENTA_SIN_CANJES";
 const CANJE_EXCLUSION_MESSAGE: Record<CanjeExclusion, string> = {
   MINI_UNIDAD:
     "En ventas por unidad, Todinnito 85 g, Mini Costa Minions 80 g y Mini Costa Jurassic 80 g no llevan canje.",
+  VENTA_SIN_CANJES: "La venta se registró como Venta sin canjes: solo la venta del Panetón, sin canje.",
   TACNA_MENOS_4:
     "En Tacna las dinámicas con Bateas (versión Nueva) aplican desde 4 planchas. Para unidades y de 1 a 3 planchas usa la versión Antigua.",
 };
@@ -344,7 +345,8 @@ type CanjeProgram =
   | "SOLO_AVENA"
   | "EXCEPCIONAL_BATEAS"
   | "SOLO_AVENA_ANTIGUA"
-  | "EXCEPCIONAL_ANTIGUA";
+  | "EXCEPCIONAL_ANTIGUA"
+  | "SIN_CANJE";
 const CANJE_PROGRAM_LABEL: Record<CanjeProgram, string> = {
   TRADICIONAL: "Tradicional",
   EXCEPCIONAL: "Excepcional",
@@ -352,9 +354,11 @@ const CANJE_PROGRAM_LABEL: Record<CanjeProgram, string> = {
   EXCEPCIONAL_BATEAS: "Tradicional nueva",
   SOLO_AVENA_ANTIGUA: "Solo Avena antigua",
   EXCEPCIONAL_ANTIGUA: "Excepcional antigua",
+  SIN_CANJE: "Venta sin canjes",
 };
 function normalizeCanjeProgram(raw: unknown): CanjeProgram {
   return raw === "EXCEPCIONAL" ||
+    raw === "SIN_CANJE" ||
     raw === "SOLO_AVENA" ||
     raw === "EXCEPCIONAL_BATEAS" ||
     raw === "SOLO_AVENA_ANTIGUA" ||
@@ -499,7 +503,12 @@ function stripCanjeFromSale(
           noCanjeZone: reason === "CLIENTE" ? "CLIENTE VEGA - BELAUNDE" : reason,
         }
       : {
-          noCanjeReason: reason === "TACNA_MENOS_4" ? "TACNA_MENOS_4_PLANCHAS" : "MINI_POR_UNIDAD",
+          noCanjeReason:
+            reason === "TACNA_MENOS_4"
+              ? "TACNA_MENOS_4_PLANCHAS"
+              : reason === "VENTA_SIN_CANJES"
+                ? "VENTA_SIN_CANJES"
+                : "MINI_POR_UNIDAD",
         }),
   };
 }
@@ -1715,8 +1724,10 @@ async function syncSnapshot(
             }
             else {
               const exclusion =
-                tacnaCanjeExclusion(saleMarketData, record) ||
-                (await productCanjeExclusion(client as unknown as QueryClient, record));
+                canjeProgramOf(record) === "SIN_CANJE"
+                  ? ("VENTA_SIN_CANJES" as const)
+                  : tacnaCanjeExclusion(saleMarketData, record) ||
+                    (await productCanjeExclusion(client as unknown as QueryClient, record));
               if (exclusion) enforceSaleWithoutCanje(record, exclusion);
               if (exclusion === "TACNA_MENOS_4") record.canjeProgram = "TRADICIONAL";
             }
@@ -5824,12 +5835,16 @@ router.post("/app-storage/admin/sales", async (req, res): Promise<void> => {
     const marketData = isRecord(market.rows[0].data) ? market.rows[0].data : {};
     const zoneWithoutCanje = await saleNoCanjeZone(db as unknown as QueryClient, input, marketData);
     const juliacaWithoutCanje = Boolean(zoneWithoutCanje);
+    // "Venta sin canjes" elegida por la promotora: solo se registra la venta del Panetón.
+    const ventaSinCanjes = !juliacaWithoutCanje && canjeProgramOf(input) === "SIN_CANJE";
     // Tacna: la versión Nueva (con Bateas) por debajo de 4 planchas no se registra; debe usarse la Antigua.
-    if (!juliacaWithoutCanje && hasRedemptionConsumption(input) && tacnaCanjeExclusion(marketData, input))
+    if (!juliacaWithoutCanje && !ventaSinCanjes && hasRedemptionConsumption(input) && tacnaCanjeExclusion(marketData, input))
       throw new Error(CANJE_EXCLUSION_MESSAGE.TACNA_MENOS_4);
     const productExclusion = juliacaWithoutCanje
       ? null
-      : await productCanjeExclusion(db as unknown as QueryClient, input);
+      : ventaSinCanjes
+        ? ("VENTA_SIN_CANJES" as const)
+        : await productCanjeExclusion(db as unknown as QueryClient, input);
     // Variable con nombre histórico: aquí significa "esta venta va sin canje".
     const punoWithoutCanje = juliacaWithoutCanje || Boolean(productExclusion);
     if (zoneWithoutCanje) {
@@ -5841,7 +5856,7 @@ router.post("/app-storage/admin/sales", async (req, res): Promise<void> => {
     } else {
       requireFinalClientForCanje(input);
     }
-    if (punoWithoutCanje) input.canjeProgram = "TRADICIONAL";
+    if (punoWithoutCanje && !ventaSinCanjes) input.canjeProgram = "TRADICIONAL";
     const exceptionalProgram =
       canjeProgramOf(input) === "EXCEPCIONAL" || canjeProgramOf(input) === "EXCEPCIONAL_ANTIGUA";
     const date = new Date(value(input, "date"));
@@ -6246,10 +6261,15 @@ router.put("/app-storage/admin/sales/:id", async (req, res): Promise<void> => {
       isRecord(currentMarketResult.rows[0]?.data) ? currentMarketData : null,
     );
     // Juliaca y Puno: siempre sin canje, también al editar ventas anteriores.
+    const currentSaleData = isRecord(currentSale.data) ? currentSale.data : {};
+    // "Venta sin canjes": se registró solo con el Panetón y sigue sin canje al editarla.
+    const ventaSinCanjesEdit =
+      canjeProgramOf(currentSaleData) === "SIN_CANJE" && !hasRedemptionConsumption(currentSaleData);
     const punoWithoutCanje =
       currentZone === "JULIACA" ||
       currentZone === "PUNO" ||
-      (currentZone !== null && !hasRedemptionConsumption(isRecord(currentSale.data) ? currentSale.data : {}));
+      ventaSinCanjesEdit ||
+      (currentZone !== null && !hasRedemptionConsumption(currentSaleData));
     const hasCanjeEditedFlag = Object.prototype.hasOwnProperty.call(
       input,
       "canjeEdited",
@@ -6257,7 +6277,7 @@ router.put("/app-storage/admin/sales/:id", async (req, res): Promise<void> => {
     const canjeEdited = input.canjeEdited === true;
     delete input.canjeEdited;
     if (punoWithoutCanje) {
-      enforceSaleWithoutCanje(input, currentZone || "JULIACA");
+      enforceSaleWithoutCanje(input, currentZone || (ventaSinCanjesEdit ? "VENTA_SIN_CANJES" : "JULIACA"));
     } else {
       try {
         requireFinalClientForCanje(input);

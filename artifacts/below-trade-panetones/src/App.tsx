@@ -268,7 +268,8 @@ type CanjeProgram =
   | "SOLO_AVENA"
   | "EXCEPCIONAL_BATEAS"
   | "SOLO_AVENA_ANTIGUA"
-  | "EXCEPCIONAL_ANTIGUA";
+  | "EXCEPCIONAL_ANTIGUA"
+  | "SIN_CANJE";
 const CANJE_PROGRAM_LABEL: Record<CanjeProgram, string> = {
   TRADICIONAL: "Tradicional",
   EXCEPCIONAL: "Excepcional",
@@ -276,9 +277,11 @@ const CANJE_PROGRAM_LABEL: Record<CanjeProgram, string> = {
   EXCEPCIONAL_BATEAS: "Tradicional nueva",
   SOLO_AVENA_ANTIGUA: "Solo Avena antigua",
   EXCEPCIONAL_ANTIGUA: "Excepcional antigua",
+  SIN_CANJE: "Venta sin canjes",
 };
 function normalizeCanjeProgram(raw: unknown): CanjeProgram {
   return raw === "EXCEPCIONAL" ||
+    raw === "SIN_CANJE" ||
     raw === "SOLO_AVENA" ||
     raw === "EXCEPCIONAL_BATEAS" ||
     raw === "SOLO_AVENA_ANTIGUA" ||
@@ -510,7 +513,7 @@ const SOLO_AVENA_BLOCK: Record<number, { AVENA: number; BATEA: number }> = {
 // escoge Nueva o Antigua; las ventas con fecha anterior al 25/11 solo pueden usar la Antigua.
 const TRADICIONAL_NUEVA_DESDE = new Date("2026-11-25T00:00:00-05:00");
 // Cada tipo de canje tiene versión Nueva (desde 25/11) y Antigua.
-type CanjeGroup = "TRADICIONAL" | "SOLO_AVENA" | "EXCEPCIONAL";
+type CanjeGroup = "TRADICIONAL" | "SOLO_AVENA" | "EXCEPCIONAL" | "SIN_CANJE";
 const CANJE_GROUP_OF: Record<CanjeProgram, CanjeGroup> = {
   TRADICIONAL: "TRADICIONAL",
   EXCEPCIONAL_BATEAS: "TRADICIONAL",
@@ -518,11 +521,14 @@ const CANJE_GROUP_OF: Record<CanjeProgram, CanjeGroup> = {
   SOLO_AVENA_ANTIGUA: "SOLO_AVENA",
   EXCEPCIONAL: "EXCEPCIONAL",
   EXCEPCIONAL_ANTIGUA: "EXCEPCIONAL",
+  SIN_CANJE: "SIN_CANJE",
 };
 const CANJE_GROUP_VERSIONS: Record<CanjeGroup, { nueva: CanjeProgram; antigua: CanjeProgram; nuevaDetail: string; antiguaDetail: string }> = {
   TRADICIONAL: { nueva: "EXCEPCIONAL_BATEAS", antigua: "TRADICIONAL", nuevaDetail: "Batea + Avena y Spaghetti", antiguaDetail: "Avena + Spaghetti (Mandil / Batea desde 10)" },
   SOLO_AVENA: { nueva: "SOLO_AVENA", antigua: "SOLO_AVENA_ANTIGUA", nuevaDetail: "Avena Clásica + Bateas", antiguaDetail: "Solo Avena Clásica" },
   EXCEPCIONAL: { nueva: "EXCEPCIONAL", antigua: "EXCEPCIONAL_ANTIGUA", nuevaDetail: "Spaghetti + Bateas", antiguaDetail: "Solo Spaghetti" },
+  // Venta sin canjes: solo se registra la venta del Panetón (sin combos ni descuento de canjes del almacén).
+  SIN_CANJE: { nueva: "SIN_CANJE", antigua: "SIN_CANJE", nuevaDetail: "Solo la venta del Panetón", antiguaDetail: "Solo la venta del Panetón" },
 };
 const CANJE_ANTIGUA_OF = {
   EXCEPCIONAL_BATEAS: "TRADICIONAL",
@@ -5657,9 +5663,12 @@ function SaleEditModal({
   const editClient = clients.find((client) => client.id === sale.clientId);
   const editZone = noCanjeZoneOf(saleMarket, editClient);
   // Juliaca y Puno: siempre sin canje, también al editar ventas anteriores.
-  const punoWithoutCanje =
+  const zoneEditWithoutCanje =
     editZone === "JULIACA" ||
     editZone === "PUNO" || (editZone !== null && originalCount === 0 && !sale.bonus);
+  // "Venta sin canjes": la venta se registró solo con el Panetón y sigue sin canje al editarla.
+  const editSinCanje = sale.canjeProgram === "SIN_CANJE" && originalCount === 0 && !sale.bonus;
+  const punoWithoutCanje = zoneEditWithoutCanje || editSinCanje;
   const editZoneTitle = noCanjeZoneTitle(editZone, editClient?.name);
   // Minis vendidos por unidad: no se les puede agregar canje
   // (si ya tenían uno registrado antes de esta regla, se conserva).
@@ -5937,13 +5946,19 @@ function SaleEditModal({
   return (
     <Modal
       title="Editar venta"
-      detail={punoWithoutCanje ? `${sale.id} · ${editZoneTitle}: esta venta debe permanecer sin canje.` : `${sale.id} · Puedes corregir el canje y reemplazar sus evidencias.`}
+      detail={zoneEditWithoutCanje ? `${sale.id} · ${editZoneTitle}: esta venta debe permanecer sin canje.` : `${sale.id} · Puedes corregir el canje y reemplazar sus evidencias.`}
       close={close}
     >
-      {punoWithoutCanje && (
+      {zoneEditWithoutCanje && (
         <div className="notice">
           <strong>{editZoneTitle}: venta sin canje</strong>
           <p>No se pueden agregar bonificaciones a esta venta.</p>
+        </div>
+      )}
+      {!zoneEditWithoutCanje && editSinCanje && (
+        <div className="notice" data-testid="notice-edit-venta-sin-canjes">
+          <strong>Venta sin canjes</strong>
+          <p>Esta venta se registró solo con el Panetón; no lleva canje.</p>
         </div>
       )}
       {!punoWithoutCanje && weightWithoutCanje && (
@@ -12842,7 +12857,7 @@ function PromoterHome({
                   <div>
                     <strong>{saleSummaryLabel(sale)}</strong>
                     <span>
-                      {limaTime(sale.date)} · {bonus || (sale.punoWithoutCanje ? "Zona sin canje" : "Sin canje")}
+                      {limaTime(sale.date)} · {bonus || (sale.punoWithoutCanje ? "Zona sin canje" : sale.canjeProgram === "SIN_CANJE" ? "Venta sin canjes" : "Sin canje")}
                     </span>
                   </div>
                   <div className="ph-recent-right">
@@ -13309,19 +13324,25 @@ function PromoterApp({
   // Minis por planchas: canje solo en 1/2 plancha y 1 plancha; desde 2 planchas, sin canje.
   // Planchas solo de minis desde 1 plancha: 4 Avenas fijas.
   const miniPlanchaCanje = mode === "PLANCHAS" && miniOnlyPlancha && planchas >= 1;
-  const saleWithoutCanje = punoWithoutCanje || unitProductWithoutCanje;
+  // Sin canje por zona (Juliaca/Puno/cliente) o por producto (mini por unidad).
+  const forcedWithoutCanje = punoWithoutCanje || unitProductWithoutCanje;
+  // "Venta sin canjes" elegida por la promotora: solo se registra la venta del Panetón.
+  const sinCanjeChosen = !forcedWithoutCanje && canjeProgram === "SIN_CANJE";
+  const saleWithoutCanje = forcedWithoutCanje || sinCanjeChosen;
   // Tacna: versión Nueva (con Bateas) solo desde 4 planchas; debajo se usa la Antigua.
   const tacnaNuevaBlocked = !saleWithoutCanje && tacnaBateasBlocked(selectedMarket, mode, planchas);
   const saleDate = administrative
     ? new Date(administrative.date + "-05:00")
     : new Date();
   // Canje Excepcional y Solo Avena: en todos los mercados, salvo zonas sin canje (Juliaca y Puno).
-  const exceptionalAllowed = !saleWithoutCanje;
+  const exceptionalAllowed = !forcedWithoutCanje;
   // Tradicional nueva: solo para ventas con fecha desde el 25/11.
   const nuevaTradicionalAllowed = saleDate.getTime() >= TRADICIONAL_NUEVA_DESDE.getTime();
   // Antes del 25/11 cada tipo usa su versión antigua.
-  const effectiveCanjeProgram: CanjeProgram = saleWithoutCanje
+  const effectiveCanjeProgram: CanjeProgram = forcedWithoutCanje
     ? "TRADICIONAL"
+    : sinCanjeChosen
+    ? "SIN_CANJE"
     : (canjeProgram === "EXCEPCIONAL" || canjeProgram === "EXCEPCIONAL_ANTIGUA") && !exceptionalAllowed
       ? "TRADICIONAL"
       : (!nuevaTradicionalAllowed || tacnaNuevaBlocked) && canjeProgram in CANJE_ANTIGUA_OF
@@ -14570,7 +14591,7 @@ function PromoterApp({
           <div>
             <small>{bonus ? "CANJE ACTIVADO" : "SIN CANJE"}</small>
             <strong>
-              {bonus || "La compra aún no activa una bonificación"}
+              {bonus || (sinCanjeChosen ? "Venta sin canjes: solo se registra el Panetón" : "La compra aún no activa una bonificación")}
             </strong>
             {bonus && mode !== "PLANCHAS" && (
               <small>
@@ -14669,7 +14690,7 @@ function PromoterApp({
             <p>{TACNA_NO_CANJE_DETAIL}</p>
           </div>
         )}
-        {!saleWithoutCanje && (
+        {!forcedWithoutCanje && (
           <div className="canje-program" data-testid="canje-program">
             <span className="canje-program-label">Tipo de canje</span>
             <div className="canje-program-options" role="radiogroup" aria-label="Tipo de canje">
@@ -14677,6 +14698,7 @@ function PromoterApp({
                 ["TRADICIONAL", "Tradicional"],
                 ["SOLO_AVENA", "Solo Avena"],
                 ...(exceptionalAllowed ? ([["EXCEPCIONAL", "Excepcional"]] as const) : []),
+                ["SIN_CANJE", "Venta sin canjes"],
               ] as const).map(([group, label]) => {
                 const active = canjeGroup === group;
                 const versions = CANJE_GROUP_VERSIONS[group];
@@ -14693,12 +14715,24 @@ function PromoterApp({
                     data-testid={`button-canje-${group.toLowerCase().replace("_", "-")}`}
                   >
                     <strong>{label}</strong>
-                    <small>{nuevaTradicionalAllowed ? "Nueva (desde 25/11) o Antigua" : "Versión antigua"}</small>
+                    <small>
+                      {group === "SIN_CANJE"
+                        ? "Solo la venta del Panetón"
+                        : nuevaTradicionalAllowed
+                          ? "Nueva (desde 25/11) o Antigua"
+                          : "Versión antigua"}
+                    </small>
                   </button>
                 );
               })}
             </div>
-            {nuevaTradicionalAllowed && (
+            {sinCanjeChosen && (
+              <div className="notice" data-testid="notice-venta-sin-canjes">
+                <strong>Venta sin canjes</strong>
+                <p>Solo se registra la venta del Panetón: no lleva combos ni descuenta productos de canje del Almacén.</p>
+              </div>
+            )}
+            {nuevaTradicionalAllowed && !sinCanjeChosen && (
               <div className="canje-program-sub" role="radiogroup" aria-label="Escala" data-testid="canje-escala">
                 <span className="canje-program-sub-label">
                   Escala {canjeGroup === "TRADICIONAL" ? "Tradicional" : canjeGroup === "SOLO_AVENA" ? "Solo Avena" : "Excepcional"}
@@ -15098,7 +15132,9 @@ function PromoterApp({
                             <small>
                               {sale.bonus
                                 ? `${sale.redemptionCount ?? 1} canje${(sale.redemptionCount ?? 1) === 1 ? "" : "s"} · ${sale.bonus}`
-                                : "Venta sin canje"}
+                                : sale.canjeProgram === "SIN_CANJE"
+                                  ? "Venta sin canjes (solo Panetón)"
+                                  : "Venta sin canje"}
                               {sale.comment ? ` · ${sale.comment}` : ""}
                             </small>
                           </span>
@@ -15458,7 +15494,7 @@ function ClientApp({
                               ))}
                             </>
                           ) : (
-                            <span>{sale.punoWithoutCanje ? "Zona sin canje" : "Sin canje"}</span>
+                            <span>{sale.punoWithoutCanje ? "Zona sin canje" : sale.canjeProgram === "SIN_CANJE" ? "Venta sin canjes" : "Sin canje"}</span>
                           )}
                         </div>
                         <div className="cp-sale-foot">
