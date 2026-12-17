@@ -6,4 +6,4 @@
 - [Limpieza sincronizada de catálogos](sync-reset-barrier.md) — una PWA puede reinsertar datos borrados desde una pestaña antigua; las limpiezas requieren purga de caché y barrera de revisión.
 - [Canjes estacionales](seasonal-redemptions.md) — Setiembre/Octubre usan Mandil, Noviembre Batea y Diciembre elimina accesorios; el agotamiento total activa esta última alternativa.
 - [Alcance del coordinador](coordinator-scope.md) — el COORDINADOR usa asignaciones de mercados/clientes para limitar su vista de lectura.
-- [Stock operativo por promotor](promoter-owned-stock.md) — canjes y degustación pertenecen al usuario; no existe inventario histórico por mercado.
+- [Stock operativo por promotor](promoter-owned-stock.md) — canjes y degustación pertenecen al usuario; no existe inventario histórico por mercado.- [Mecánicas de zona](zone-mechanics.md) — Leche (Cusco) y Huaraz son tipos de canje extra, solo en el almacén de su zona y sus mercados; escalas RR-LEC-* y RR-HZ-*.
