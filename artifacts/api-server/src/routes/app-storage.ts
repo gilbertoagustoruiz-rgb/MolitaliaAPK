@@ -21,7 +21,11 @@ const automaticClosureIntervalMs = 10 * 60 * 1000;
 // Antigüedad máxima de una lectura en caché si una escritura no pasó por este
 // proceso. Las escrituras de la propia API la invalidan al instante.
 const READ_CACHE_TTL_MS = 15_000;
-const redemptionItemIds = ["AVENA", "BATEA", "MANDIL", "SPAGHETTI"];
+// Canjes base (todas las zonas) + canjes de zona (Leche en Cusco; Todinnito, Gorro, Polo y Chaleco en Huaraz).
+const baseRedemptionItemIds = ["AVENA", "BATEA", "MANDIL", "SPAGHETTI"];
+const zoneRedemptionItemIds = ["LECHE", "TODINNITO_CANJE", "GORRO", "POLO", "CHALECO"];
+const redemptionItemIds = [...baseRedemptionItemIds, ...zoneRedemptionItemIds];
+const warehouseStockItemIds = ["PANETON_900G", "PANETON_85G", ...redemptionItemIds];
 const miniHalfPlanchaSkus = new Set([
   "TODINNITO-85",
   "MINI-COSTA-MINIONS-80",
@@ -346,6 +350,8 @@ type CanjeProgram =
   | "EXCEPCIONAL_BATEAS"
   | "SOLO_AVENA_ANTIGUA"
   | "EXCEPCIONAL_ANTIGUA"
+  | "LECHE_CUSCO"
+  | "CANJE_HUARAZ"
   | "SIN_CANJE";
 const CANJE_PROGRAM_LABEL: Record<CanjeProgram, string> = {
   TRADICIONAL: "Tradicional",
@@ -354,10 +360,57 @@ const CANJE_PROGRAM_LABEL: Record<CanjeProgram, string> = {
   EXCEPCIONAL_BATEAS: "Tradicional nueva",
   SOLO_AVENA_ANTIGUA: "Solo Avena antigua",
   EXCEPCIONAL_ANTIGUA: "Excepcional antigua",
+  LECHE_CUSCO: "Canje Leche (Cusco)",
+  CANJE_HUARAZ: "Canje Huaraz",
   SIN_CANJE: "Venta sin canjes",
 };
+// Mecánicas de zona: solo se pueden elegir en el almacén de la zona y en sus mercados.
+type CanjeZone = "CUSCO" | "HUARAZ";
+const ZONE_CANJE_PROGRAM: Record<CanjeZone, CanjeProgram> = { CUSCO: "LECHE_CUSCO", HUARAZ: "CANJE_HUARAZ" };
+function canjeZoneOfLocation(location: StoredRecord | null | undefined): CanjeZone | null {
+  if (!location) return null;
+  const fields = ["department", "province", "district", "name", "location"].map((key) => normalizeLocationValue(location[key]));
+  if (fields.some((field) => field === "CUSCO" || field.includes("CUSCO"))) return "CUSCO";
+  if (fields.slice(1).some((field) => field === "HUARAZ" || field.includes("HUARAZ"))) return "HUARAZ";
+  return null;
+}
+// La zona la define el almacén del mercado (por warehouseId o por warehouses.market_ids);
+// si el mercado no tiene almacén, su propia ubicación.
+async function saleCanjeZone(client: QueryClient, marketData: StoredRecord | null | undefined, marketId = ""): Promise<CanjeZone | null> {
+  const warehouseId = marketData ? value(marketData, "warehouseId") : "";
+  const id = marketId || (marketData ? value(marketData, "id") : "");
+  if (warehouseId || id) {
+    const warehouse = await client.query(
+      "SELECT name, location, data FROM warehouses WHERE id=$1 OR ($2 <> '' AND $2 = ANY(market_ids)) ORDER BY (id=$1) DESC LIMIT 1",
+      [warehouseId, id],
+    );
+    const row = warehouse.rows[0] as StoredRecord | undefined;
+    if (row) {
+      const data = isRecord(row.data) ? row.data : {};
+      const zone = canjeZoneOfLocation({ ...data, name: row.name ?? data.name, location: row.location });
+      if (zone) return zone;
+    }
+  }
+  return canjeZoneOfLocation(marketData);
+}
+async function assertZoneCanjeProgram(client: QueryClient, sale: StoredRecord, marketData: StoredRecord | null | undefined) {
+  const program = canjeProgramOf(sale);
+  const requiredZone = (Object.keys(ZONE_CANJE_PROGRAM) as CanjeZone[]).find((zone) => ZONE_CANJE_PROGRAM[zone] === program);
+  if (!requiredZone) return;
+  const zone = await saleCanjeZone(client, marketData, value(sale, "marketId"));
+  if (zone !== requiredZone)
+    throw new Error(`${CANJE_PROGRAM_LABEL[program]} solo se puede usar en el almacén de ${requiredZone === "CUSCO" ? "Cusco" : "Huaraz"} y sus mercados.`);
+  // La leche es solo para Todinno / Costa / Pasqualino (mayor a 800 g): minis y unidades no llevan leche.
+  if (program === "LECHE_CUSCO" && hasRedemptionConsumption(sale)) {
+    const lines = Array.isArray(sale.planchaLines) ? sale.planchaLines.filter(isRecord) : [];
+    if (value(sale, "mode") !== "PLANCHAS" || lines.some((line) => isMiniHalfPlanchaLine(line)))
+      throw new Error("Canje Leche (Cusco): solo aplica a planchas de Todinno, Costa o Pasqualino (mayor a 800 g).");
+  }
+}
 function normalizeCanjeProgram(raw: unknown): CanjeProgram {
   return raw === "EXCEPCIONAL" ||
+    raw === "LECHE_CUSCO" ||
+    raw === "CANJE_HUARAZ" ||
     raw === "SIN_CANJE" ||
     raw === "SOLO_AVENA" ||
     raw === "EXCEPCIONAL_BATEAS" ||
@@ -463,6 +516,34 @@ function soloAvenaCanjeItems(
     result.AVENA += def.AVENA;
     result.BATEA += def.BATEA;
   }
+  return result;
+}
+
+// Mecánicas de zona sin escala (respaldo). Deben coincidir con zoneCanjeItems de la app y las escalas RR-LEC-* / RR-HZ-*.
+const LECHE_BLOCK: Record<number, number> = { 1: 0, 4: 5, 10: 14, 80: 104 };
+const HUARAZ_BLOCK: Record<number, Record<string, number>> = {
+  1: { GORRO: 1 },
+  4: { GORRO: 1, POLO: 1 },
+  10: { CHALECO: 1, GORRO: 1, POLO: 1 },
+  80: { CHALECO: 2, GORRO: 2, POLO: 2 },
+};
+function zoneCanjeItems(program: CanjeProgram, mode: string, units: number, planchas: number, miniOnly: boolean): Record<string, number> {
+  const result: Record<string, number> = Object.fromEntries(redemptionItemIds.map((itemId) => [itemId, 0]));
+  if (program === "LECHE_CUSCO") {
+    if (mode !== "PLANCHAS" || miniOnly) return result;
+    result.LECHE = canjePlanchaBlocks(planchas).reduce((sum, block) => sum + (LECHE_BLOCK[block] || 0), 0);
+    return result;
+  }
+  if (mode === "UNIDADES") {
+    result.TODINNITO_CANJE = units >= 1 && units <= 5 ? (units <= 2 ? units : 2) : 0;
+    return result;
+  }
+  if (miniOnly) {
+    result.TODINNITO_CANJE = planchas === 0.5 && units === 24 ? 1 : planchas >= 1 ? 2 : 0;
+    return result;
+  }
+  for (const block of canjePlanchaBlocks(planchas))
+    for (const [key, qty] of Object.entries(HUARAZ_BLOCK[block] || {})) result[key] += qty;
   return result;
 }
 
@@ -1072,7 +1153,7 @@ setTimeout(() => void runAutomaticClosureSweep(), 1_000).unref();
 
 function saleIdFromCanjeMovement(record: StoredRecord) {
   const id = value(record, "id");
-  const match = id.match(/^CAN-(.+)-(AVENA|BATEA|MANDIL|SPAGHETTI)$/);
+  const match = id.match(/^CAN-(.+)-(AVENA|BATEA|MANDIL|SPAGHETTI|LECHE|TODINNITO_CANJE|GORRO|POLO|CHALECO)$/);
   return match?.[1] || null;
 }
 
@@ -1723,6 +1804,7 @@ async function syncSnapshot(
               record.canjeProgram = "TRADICIONAL";
             }
             else {
+              await assertZoneCanjeProgram(client as unknown as QueryClient, record, saleMarketData);
               const exclusion =
                 canjeProgramOf(record) === "SIN_CANJE"
                   ? ("VENTA_SIN_CANJES" as const)
@@ -2447,7 +2529,7 @@ router.post("/app-storage/warehouses/regularize-history", async (req, res): Prom
     for(const warehouse of warehouses.rows){
       const warehouseId=String(warehouse.id);
       const correction=await db.query("SELECT data,movement_date FROM warehouse_movements WHERE warehouse_id=$1 AND kind='CORRECCION_IMPORTACION' ORDER BY movement_date DESC,created_at DESC LIMIT 1",[warehouseId]);
-      const stock:Record<string,number>={PANETON_900G:0,PANETON_85G:0,AVENA:0,BATEA:0,MANDIL:0,SPAGHETTI:0};
+      const stock:Record<string,number>=Object.fromEntries(warehouseStockItemIds.map(itemId=>[itemId,0]));
       let baseDate:string|null=null;
       if(correction.rows.length){
         const data=isRecord(correction.rows[0].data)?correction.rows[0].data:{};
@@ -2552,7 +2634,7 @@ router.post("/app-storage/warehouses/regularize-history", async (req, res): Prom
     };
     for(const row of canjes.rows){
       const movementId=String(row.id||"");
-      const match=movementId.match(/^CAN-(.+)-(AVENA|BATEA|MANDIL|SPAGHETTI)$/);
+      const match=movementId.match(/^CAN-(.+)-(AVENA|BATEA|MANDIL|SPAGHETTI|LECHE|TODINNITO_CANJE|GORRO|POLO|CHALECO)$/);
       if(match) saleIdsWithCanje.add(match[1]);
       const source=isRecord(row.data)?row.data:{};
       const components=isRecord(source.canjeComponents)?source.canjeComponents:null;
@@ -3426,7 +3508,7 @@ router.put("/app-storage/warehouses/:id/import-stock", async (req, res): Promise
   const actor = await authorizedWarehouseActor(req);
   if (!actor) return void res.status(403).json({ message: "Solo Admin o Analista puede corregir stock importado." });
   const quantities = isRecord(req.body?.quantities) ? req.body.quantities : {};
-  const allowed = ["PANETON_900G","PANETON_85G","AVENA","BATEA","MANDIL","SPAGHETTI"];
+  const allowed = warehouseStockItemIds;
   const db = await pool.connect();
   try {
     await db.query("BEGIN");
@@ -3453,7 +3535,7 @@ router.put("/app-storage/warehouses/:id/import-stock", async (req, res): Promise
 router.get("/app-storage/warehouses/:id/initial-stock", async (req, res): Promise<void> => {
   const actor = await authorizedWarehouseActor(req);
   if (!actor) return void res.status(403).json({ message: "Solo Admin o Analista puede consultar el stock inicial." });
-  const allowed = ["PANETON_900G","PANETON_85G","AVENA","BATEA","MANDIL","SPAGHETTI"];
+  const allowed = warehouseStockItemIds;
   try {
     const found = await pool.query("SELECT id FROM warehouses WHERE id=$1 LIMIT 1", [req.params.id]);
     if (!found.rows[0]) return void res.status(404).json({ message: "El almacén no existe." });
@@ -3489,7 +3571,7 @@ router.put("/app-storage/warehouses/:id/initial-stock", async (req, res): Promis
   const quantities = isRecord(req.body?.quantities) ? req.body.quantities : {};
   const note = String(req.body?.note || "").trim().slice(0, 300);
   if (!note) return void res.status(400).json({ message: "Indica el motivo de la corrección del stock inicial." });
-  const allowed = ["PANETON_900G","PANETON_85G","AVENA","BATEA","MANDIL","SPAGHETTI"];
+  const allowed = warehouseStockItemIds;
   const db = await pool.connect();
   try {
     await db.query("BEGIN");
@@ -3781,7 +3863,7 @@ router.post("/app-storage/warehouses/:id/subtract-stock", async (req, res): Prom
   const quantities = isRecord(req.body?.quantities) ? req.body.quantities : {};
   const note = String(req.body?.note || "").trim().slice(0, 300);
   if (!note) return void res.status(400).json({ message: "Indica el motivo de la corrección de stock." });
-  const allowed = ["PANETON_900G","PANETON_85G","AVENA","BATEA","MANDIL","SPAGHETTI"];
+  const allowed = warehouseStockItemIds;
   const db = await pool.connect();
   try {
     await db.query("BEGIN");
@@ -3834,7 +3916,7 @@ router.post("/app-storage/warehouses/:id/recharge", async (req, res): Promise<vo
   if (!actor) return void res.status(403).json({ message: "Solo Admin o Analista puede cargar stock." });
   const quantities = isRecord(req.body?.quantities) ? req.body.quantities : {};
   const initial = req.body?.initial === true;
-  const allowed = ["PANETON_900G","PANETON_85G","AVENA","BATEA","MANDIL","SPAGHETTI"];
+  const allowed = warehouseStockItemIds;
   const db = await pool.connect();
   try {
     await db.query("BEGIN");
@@ -5029,7 +5111,7 @@ router.all(
             isRecord(next.canjeComponents) &&
             Object.entries(next.canjeComponents).some(
               ([key, qty]) =>
-                !["AVENA", "SPAGHETTI", "BATEA", "MANDIL"].includes(key) ||
+                !redemptionItemIds.includes(key) ||
                 !Number.isInteger(qty) ||
                 Number(qty) < 0,
             )
@@ -5840,6 +5922,7 @@ router.post("/app-storage/admin/sales", async (req, res): Promise<void> => {
     // Tacna: la versión Nueva (con Bateas) por debajo de 4 planchas no se registra; debe usarse la Antigua.
     if (!juliacaWithoutCanje && !ventaSinCanjes && hasRedemptionConsumption(input) && tacnaCanjeExclusion(marketData, input))
       throw new Error(CANJE_EXCLUSION_MESSAGE.TACNA_MENOS_4);
+    if (!juliacaWithoutCanje) await assertZoneCanjeProgram(db as unknown as QueryClient, input, marketData);
     const productExclusion = juliacaWithoutCanje
       ? null
       : ventaSinCanjes
@@ -6032,9 +6115,23 @@ router.post("/app-storage/admin/sales", async (req, res): Promise<void> => {
           `Canje Excepcional: para esta venta corresponde ${expected.SPAGHETTI} Spaghetti${expected.BATEA ? ` + ${expected.BATEA} Bateas` : ""}.`,
         );
     }
+    const zoneProgram = canjeProgramOf(input) === "LECHE_CUSCO" || canjeProgramOf(input) === "CANJE_HUARAZ";
+    if (!validatedRule && zoneProgram && bonus) {
+      const expected = zoneCanjeItems(
+        canjeProgramOf(input),
+        mode,
+        units,
+        planchas,
+        mode === "PLANCHAS" && inputPlanchaLines.length > 0 && inputPlanchaLines.every((line) => isMiniHalfPlanchaLine(line)),
+      );
+      scaleCanjeItems(expected, legacyCanjeMultiplier(input, mode, planchas));
+      if (redemptionItemIds.some((item) => (Number(requested[item]) || 0) !== (Number(expected[item]) || 0)))
+        throw new Error(`${CANJE_PROGRAM_LABEL[canjeProgramOf(input)]}: las cantidades del canje no corresponden a esta venta.`);
+    }
     if (
       !validatedRule &&
       !exceptionalProgram &&
+      !zoneProgram &&
       mode === "UNIDADES" &&
       bonus &&
       (requested.AVENA !== legacyUnitAvenas(units) ||
@@ -6276,6 +6373,15 @@ router.put("/app-storage/admin/sales/:id", async (req, res): Promise<void> => {
     );
     const canjeEdited = input.canjeEdited === true;
     delete input.canjeEdited;
+    if (!punoWithoutCanje && canjeProgramOf(input) !== canjeProgramOf(currentSaleData)) {
+      try {
+        await assertZoneCanjeProgram(client as unknown as QueryClient, input, currentMarketData);
+      } catch (error) {
+        await client.query("ROLLBACK");
+        res.status(400).json({ message: error instanceof Error ? error.message : "Mecánica no permitida en esta zona." });
+        return;
+      }
+    }
     if (punoWithoutCanje) {
       enforceSaleWithoutCanje(input, currentZone || (ventaSinCanjesEdit ? "VENTA_SIN_CANJES" : "JULIACA"));
     } else {
@@ -6337,12 +6443,12 @@ router.put("/app-storage/admin/sales/:id", async (req, res): Promise<void> => {
       return;
     }
     const movementPrefix = `CAN-${id}-`;
-    const itemIds = ["AVENA", "SPAGHETTI", "BATEA", "MANDIL"];
+    const itemIds = redemptionItemIds;
     const requestedSource = isRecord(input.redemptionItems)
       ? input.redemptionItems
       : {};
     const requested = Object.fromEntries(
-      ["AVENA", "SPAGHETTI", "BATEA", "MANDIL"].map((itemId) => [
+      redemptionItemIds.map((itemId) => [
         itemId,
         Math.max(0, Math.floor(Number(requestedSource[itemId]) || 0)),
       ]),
@@ -6351,7 +6457,7 @@ router.put("/app-storage/admin/sales/:id", async (req, res): Promise<void> => {
       ? currentSale.data.redemptionItems
       : {};
     const currentRequested = Object.fromEntries(
-      ["AVENA", "SPAGHETTI", "BATEA", "MANDIL"].map((itemId) => [
+      redemptionItemIds.map((itemId) => [
         itemId,
         Math.max(
           0,
@@ -6359,7 +6465,7 @@ router.put("/app-storage/admin/sales/:id", async (req, res): Promise<void> => {
         ),
       ]),
     );
-    const canjeQuantitiesChanged = ["AVENA", "SPAGHETTI", "BATEA", "MANDIL"].some(
+    const canjeQuantitiesChanged = redemptionItemIds.some(
       (itemId) => currentRequested[itemId] !== requested[itemId],
     );
     const canjePresenceChanged =

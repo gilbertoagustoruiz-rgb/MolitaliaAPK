@@ -269,6 +269,8 @@ type CanjeProgram =
   | "EXCEPCIONAL_BATEAS"
   | "SOLO_AVENA_ANTIGUA"
   | "EXCEPCIONAL_ANTIGUA"
+  | "LECHE_CUSCO"
+  | "CANJE_HUARAZ"
   | "SIN_CANJE";
 const CANJE_PROGRAM_LABEL: Record<CanjeProgram, string> = {
   TRADICIONAL: "Tradicional",
@@ -277,10 +279,14 @@ const CANJE_PROGRAM_LABEL: Record<CanjeProgram, string> = {
   EXCEPCIONAL_BATEAS: "Tradicional nueva",
   SOLO_AVENA_ANTIGUA: "Solo Avena antigua",
   EXCEPCIONAL_ANTIGUA: "Excepcional antigua",
+  LECHE_CUSCO: "Canje Leche (Cusco)",
+  CANJE_HUARAZ: "Canje Huaraz",
   SIN_CANJE: "Venta sin canjes",
 };
 function normalizeCanjeProgram(raw: unknown): CanjeProgram {
   return raw === "EXCEPCIONAL" ||
+    raw === "LECHE_CUSCO" ||
+    raw === "CANJE_HUARAZ" ||
     raw === "SIN_CANJE" ||
     raw === "SOLO_AVENA" ||
     raw === "EXCEPCIONAL_BATEAS" ||
@@ -513,7 +519,7 @@ const SOLO_AVENA_BLOCK: Record<number, { AVENA: number; BATEA: number }> = {
 // escoge Nueva o Antigua; las ventas con fecha anterior al 25/11 solo pueden usar la Antigua.
 const TRADICIONAL_NUEVA_DESDE = new Date("2026-11-25T00:00:00-05:00");
 // Cada tipo de canje tiene versión Nueva (desde 25/11) y Antigua.
-type CanjeGroup = "TRADICIONAL" | "SOLO_AVENA" | "EXCEPCIONAL" | "SIN_CANJE";
+type CanjeGroup = "TRADICIONAL" | "SOLO_AVENA" | "EXCEPCIONAL" | "LECHE_CUSCO" | "CANJE_HUARAZ" | "SIN_CANJE";
 const CANJE_GROUP_OF: Record<CanjeProgram, CanjeGroup> = {
   TRADICIONAL: "TRADICIONAL",
   EXCEPCIONAL_BATEAS: "TRADICIONAL",
@@ -521,6 +527,8 @@ const CANJE_GROUP_OF: Record<CanjeProgram, CanjeGroup> = {
   SOLO_AVENA_ANTIGUA: "SOLO_AVENA",
   EXCEPCIONAL: "EXCEPCIONAL",
   EXCEPCIONAL_ANTIGUA: "EXCEPCIONAL",
+  LECHE_CUSCO: "LECHE_CUSCO",
+  CANJE_HUARAZ: "CANJE_HUARAZ",
   SIN_CANJE: "SIN_CANJE",
 };
 const CANJE_GROUP_VERSIONS: Record<CanjeGroup, { nueva: CanjeProgram; antigua: CanjeProgram; nuevaDetail: string; antiguaDetail: string }> = {
@@ -529,7 +537,41 @@ const CANJE_GROUP_VERSIONS: Record<CanjeGroup, { nueva: CanjeProgram; antigua: C
   EXCEPCIONAL: { nueva: "EXCEPCIONAL", antigua: "EXCEPCIONAL_ANTIGUA", nuevaDetail: "Spaghetti + Bateas", antiguaDetail: "Solo Spaghetti" },
   // Venta sin canjes: solo se registra la venta del Panetón (sin combos ni descuento de canjes del almacén).
   SIN_CANJE: { nueva: "SIN_CANJE", antigua: "SIN_CANJE", nuevaDetail: "Solo la venta del Panetón", antiguaDetail: "Solo la venta del Panetón" },
+  // Mecánicas de zona (sin versión antigua): solo en el almacén de Cusco / Huaraz y sus mercados.
+  LECHE_CUSCO: { nueva: "LECHE_CUSCO", antigua: "LECHE_CUSCO", nuevaDetail: "Botellas de leche (desde 4 planchas)", antiguaDetail: "Botellas de leche (desde 4 planchas)" },
+  CANJE_HUARAZ: { nueva: "CANJE_HUARAZ", antigua: "CANJE_HUARAZ", nuevaDetail: "Todinnito, Gorro, Polo y Chaleco", antiguaDetail: "Todinnito, Gorro, Polo y Chaleco" },
 };
+// Respaldo sin Tabla Canjes cargada (debe coincidir con las escalas RR-LEC-* y RR-HZ-* del servidor).
+const LECHE_BLOCK: Record<number, number> = { 1: 0, 4: 5, 10: 14, 80: 104 };
+const HUARAZ_BLOCK: Record<number, Partial<RedemptionStock>> = {
+  1: { GORRO: 1 },
+  4: { GORRO: 1, POLO: 1 },
+  10: { CHALECO: 1, GORRO: 1, POLO: 1 },
+  80: { CHALECO: 2, GORRO: 2, POLO: 2 },
+};
+function zoneCanjeItems(
+  program: "LECHE_CUSCO" | "CANJE_HUARAZ",
+  mode: "UNIDADES" | "PLANCHAS",
+  units: number,
+  planchas: number,
+  miniOnly: boolean,
+): Partial<RedemptionStock> {
+  if (program === "LECHE_CUSCO") {
+    if (mode !== "PLANCHAS" || miniOnly) return {};
+    const leche = canjePlanchaBlocks(planchas).reduce((sum, block) => sum + (LECHE_BLOCK[block] || 0), 0);
+    return leche ? { LECHE: leche } : {};
+  }
+  if (mode === "UNIDADES") return units >= 1 && units <= 5 ? { TODINNITO_CANJE: units <= 2 ? units : 2 } : {};
+  if (miniOnly) {
+    if (planchas === 0.5 && units === 24) return { TODINNITO_CANJE: 1 };
+    return planchas >= 1 ? { TODINNITO_CANJE: 2 } : {};
+  }
+  const result: Partial<RedemptionStock> = {};
+  for (const block of canjePlanchaBlocks(planchas))
+    for (const [key, qty] of Object.entries(HUARAZ_BLOCK[block] || {}) as Array<[RedemptionItemId, number]>)
+      result[key] = (result[key] || 0) + qty;
+  return result;
+}
 const CANJE_ANTIGUA_OF = {
   EXCEPCIONAL_BATEAS: "TRADICIONAL",
   SOLO_AVENA: "SOLO_AVENA_ANTIGUA",
@@ -688,7 +730,10 @@ type SessionClosure = {
   date: string;
   status: SyncStatus;
 };
-type RedemptionItemId = "AVENA" | "BATEA" | "MANDIL" | "SPAGHETTI";
+type BaseRedemptionItemId = "AVENA" | "BATEA" | "MANDIL" | "SPAGHETTI";
+// Canjes de zona: Leche (Cusco) y Todinnito / Gorro / Polo / Chaleco (Huaraz). Solo se cargan en el almacén de su zona.
+type ZoneRedemptionItemId = "LECHE" | "TODINNITO_CANJE" | "GORRO" | "POLO" | "CHALECO";
+type RedemptionItemId = BaseRedemptionItemId | ZoneRedemptionItemId;
 type CanjeProductId =
   | "CANJE_AVENA_2"
   | "CANJE_AVENA_1"
@@ -950,6 +995,11 @@ const DEFAULT_CAMPAIGN_REDEMPTION_STOCK_BY_ITEM: RedemptionStock = {
   BATEA: 50,
   MANDIL: 50,
   SPAGHETTI: 100,
+  LECHE: 0,
+  TODINNITO_CANJE: 0,
+  GORRO: 0,
+  POLO: 0,
+  CHALECO: 0,
 };
 const LOW_STOCK_THRESHOLD_RATIO = 0.2;
 const MAX_DAILY_ATTENDANCE_BY_TYPE = 3;
@@ -959,7 +1009,42 @@ const redemptionItems: { id: RedemptionItemId; label: string }[] = [
   { id: "BATEA", label: "Batea" },
   { id: "MANDIL", label: "Mandil" },
   { id: "SPAGHETTI", label: "Spaghetti" },
+  { id: "LECHE", label: "Leche" },
+  { id: "TODINNITO_CANJE", label: "Todinnito (canje)" },
+  { id: "GORRO", label: "Gorro Todinno" },
+  { id: "POLO", label: "Polo Todinno" },
+  { id: "CHALECO", label: "Chaleco Todinno" },
 ];
+const BASE_REDEMPTION_ITEM_IDS: RedemptionItemId[] = ["AVENA", "BATEA", "MANDIL", "SPAGHETTI"];
+type CanjeZone = "CUSCO" | "HUARAZ";
+const ZONE_REDEMPTION_ITEM_IDS: Record<CanjeZone, RedemptionItemId[]> = {
+  CUSCO: ["LECHE"],
+  HUARAZ: ["TODINNITO_CANJE", "GORRO", "POLO", "CHALECO"],
+};
+const ZONE_CANJE_PROGRAM: Record<CanjeZone, CanjeProgram> = { CUSCO: "LECHE_CUSCO", HUARAZ: "CANJE_HUARAZ" };
+// La zona la define el almacén (y sus mercados). Debe coincidir con canjeZoneOfLocation del servidor.
+function canjeZoneOfLocation(location: { name?: string; department?: string; province?: string; district?: string } | null | undefined): CanjeZone | null {
+  if (!location) return null;
+  const fields = [location.department, location.province, location.district, location.name].map((field) => normalizeLocationValue(field));
+  if (fields.some((field) => field.includes("CUSCO"))) return "CUSCO";
+  if (fields.slice(1).some((field) => field.includes("HUARAZ"))) return "HUARAZ";
+  return null;
+}
+/** Campos de stock de un almacén: Panetones + canjes base + canjes de su zona (Cusco: Leche; Huaraz: Todinnito, Gorro, Polo, Chaleco). */
+function warehouseStockItems(warehouse: { name?: string; department?: string; province?: string; district?: string; stock?: Partial<Record<string, number>> } | null | undefined): [keyof WarehouseStock, string][] {
+  return [
+    ["PANETON_900G", "Panetón 900 g"],
+    ["PANETON_85G", "Panetón 85 g"],
+    ...redemptionItemsForWarehouse(warehouse).map((item) => [item.id, item.label] as [keyof WarehouseStock, string]),
+  ];
+}
+/** Productos de canje que se muestran para un almacén: los base + los de su zona (o los que ya tengan saldo). */
+function redemptionItemsForWarehouse(warehouse: { name?: string; department?: string; province?: string; district?: string; stock?: Partial<Record<string, number>> } | null | undefined) {
+  const zone = canjeZoneOfLocation(warehouse);
+  const ids = new Set<RedemptionItemId>([...BASE_REDEMPTION_ITEM_IDS, ...(zone ? ZONE_REDEMPTION_ITEM_IDS[zone] : [])]);
+  for (const item of redemptionItems) if ((Number(warehouse?.stock?.[item.id]) || 0) > 0) ids.add(item.id);
+  return redemptionItems.filter((item) => ids.has(item.id));
+}
 const canjeProducts: {
   id: CanjeProductId;
   label: string;
@@ -2558,7 +2643,8 @@ function sumRedemptionStock(stock: RedemptionStock) {
 }
 function redemptionStockText(stock: RedemptionStock) {
   return redemptionItems
-    .map((item) => `${item.label}: ${stock[item.id]}`)
+    .filter((item) => BASE_REDEMPTION_ITEM_IDS.includes(item.id) || (Number(stock[item.id]) || 0) > 0)
+    .map((item) => `${item.label}: ${Number(stock[item.id]) || 0}`)
     .join(" · ");
 }
 function isBelowStockThreshold(current: number, initial: number) {
@@ -2867,6 +2953,11 @@ function parseBonusItems(bonus?: string): Partial<RedemptionStock> {
   match("BATEA", /(\d+)\s+BATEA(?:S)?/);
   match("MANDIL", /(\d+)\s+MANDIL(?:ES)?/);
   match("SPAGHETTI", /(\d+)\s+SPAGHETTI/);
+  match("LECHE", /(\d+)\s+(?:BOTELLAS?\s+DE\s+)?LECHE/);
+  match("TODINNITO_CANJE", /(\d+)\s+(?:UN\s+DE\s+)?TODINNITO/);
+  match("GORRO", /(\d+)\s+GORRO/);
+  match("POLO", /(\d+)\s+POLO/);
+  match("CHALECO", /(\d+)\s+CHALECO/);
   return requirements;
 }
 function requiredRedemptionEntries(requirements: Partial<RedemptionStock>) {
@@ -4347,11 +4438,12 @@ function WarehouseCatalog({
   const exportWarehouses=()=>{
     downloadCsv(
       `almacenes-${new Date().toISOString().slice(0,10)}.csv`,
-      ["Almacén","Región","Departamento","Provincia","Distrito","Estado","Panetón 900 g","Panetón 85 g","Avena","Batea","Mandil","Spaghetti"],
+      ["Almacén","Región","Departamento","Provincia","Distrito","Estado","Panetón 900 g","Panetón 85 g","Avena","Batea","Mandil","Spaghetti","Leche","Todinnito (canje)","Gorro","Polo","Chaleco"],
       visibleWarehouses.map((w)=>[
         w.name,w.region,w.department,w.province,w.district,w.status,
         w.stock?.PANETON_900G||0,w.stock?.PANETON_85G||0,w.stock?.AVENA||0,
         w.stock?.BATEA||0,w.stock?.MANDIL||0,w.stock?.SPAGHETTI||0,
+        w.stock?.LECHE||0,w.stock?.TODINNITO_CANJE||0,w.stock?.GORRO||0,w.stock?.POLO||0,w.stock?.CHALECO||0,
       ]),
     );
     notify("Almacenes descargados");
@@ -4459,7 +4551,7 @@ function WarehouseCatalog({
         if(!warehouse.region||!warehouse.department||!warehouse.province||!warehouse.district)throw new Error(`Completa ubicación para ${name}.`);
         const ok=await save(warehouse,true);
         if(!ok)throw new Error(`No se pudo importar ${name}.`);
-        const quantities={PANETON_900G:number(["paneton900gr","paneton900g","paneton900"]),PANETON_85G:number(["paneton85gr","paneton85g","paneton85"]),AVENA:number(["avena"]),BATEA:number(["batea"]),MANDIL:number(["mandil"]),SPAGHETTI:number(["spaghetti","espagueti"])};
+        const quantities={PANETON_900G:number(["paneton900gr","paneton900g","paneton900"]),PANETON_85G:number(["paneton85gr","paneton85g","paneton85"]),AVENA:number(["avena"]),BATEA:number(["batea"]),MANDIL:number(["mandil"]),SPAGHETTI:number(["spaghetti","espagueti"]),LECHE:number(["leche","botellasleche","botellasdeleche"]),TODINNITO_CANJE:number(["todinnitocanje","todinnito"]),GORRO:number(["gorro","gorrotodinno"]),POLO:number(["polo","polotodinno"]),CHALECO:number(["chaleco","chalecotodinno"])};
         if(existing){
           const r=await fetch(`/api/app-storage/warehouses/${encodeURIComponent(warehouse.id)}/import-stock`,{method:"PUT",headers:{"Content-Type":"application/json","x-admin-dni":user.dni,"x-admin-key":sessionAdminKey(user)},body:JSON.stringify({quantities})});
           const p=await r.json();
@@ -4591,7 +4683,7 @@ function WarehouseCatalog({
                   <div className="wh-group">
                     <span className="wh-group-label">Productos de canje</span>
                     <div className="wh-tiles">
-                      {([["AVENA","Avena"],["SPAGHETTI","Spaghetti"],["BATEA","Batea"],["MANDIL","Mandil"]] as const).map(([id,label])=>(
+                      {redemptionItemsForWarehouse(w).map(({id,label})=>(
                         <div key={id} className={`wh-tile wh-tile-sm${(Number(w.stock?.[id])||0)===0?" is-empty":""}`}>
                           <span>{label}</span><strong>{Number(w.stock?.[id])||0}</strong>
                         </div>
@@ -5169,13 +5261,13 @@ function WarehouseTastingModal({
     </Modal>
   );
 }
-function WarehouseCreateModal({onSave,close}:{onSave:(w:Warehouse,q:Partial<WarehouseStock>)=>Promise<boolean>;close:()=>void}){const [name,setName]=useState("");const [region,setRegion]=useState("");const [department,setDepartment]=useState("");const [province,setProvince]=useState("");const [district,setDistrict]=useState("");const items:[keyof WarehouseStock,string][]=[["PANETON_900G","Panetón 900 g"],["PANETON_85G","Panetón 85 g"],["AVENA","Avena"],["BATEA","Batea"],["MANDIL","Mandil"],["SPAGHETTI","Spaghetti"]];const [q,setQ]=useState<Record<string,string>>({});const [saving,setSaving]=useState(false);const saveModal=async()=>{if(saving)return;if(!name.trim()||!region.trim()||!department.trim()||!province.trim()||!district.trim())return;const warehouse:Warehouse={id:`ALM-${crypto.randomUUID()}`,name:name.trim().toUpperCase(),region:region.trim().toUpperCase(),department:department.trim().toUpperCase(),province:province.trim().toUpperCase(),district:district.trim().toUpperCase(),status:"ACTIVO",marketIds:[],stock:{},updatedAt:new Date().toISOString()};const quantities=Object.fromEntries(items.map(([id])=>[id,Math.max(0,Math.floor(Number(q[id])||0))])) as Partial<WarehouseStock>;setSaving(true);try{if(await onSave(warehouse,quantities))close();}finally{setSaving(false);}};return <Modal title="Nuevo almacén" detail="Registra el almacén y su stock inicial." close={close}><div className="form-grid"><Field label="Nombre de Almacén *"><Input value={name} onChange={setName}/></Field><Field label="Región *"><Input value={region} onChange={setRegion}/></Field><Field label="Departamento *"><Input value={department} onChange={setDepartment}/></Field><Field label="Provincia *"><Input value={province} onChange={setProvince}/></Field><Field label="Distrito *"><Input value={district} onChange={setDistrict}/></Field>{items.map(([id,label])=><Field key={id} label={`Stock inicial - ${label}`}><Input type="number" min={0} step={1} value={q[id]||""} onChange={v=>setQ(x=>({...x,[id]:v}))}/></Field>)}</div><div className="modal-actions"><Btn variant="outline" onClick={close}>Cancelar</Btn><Btn disabled={saving} onClick={saveModal}>{saving?"Guardando...":"Guardar almacén"}</Btn></div></Modal>}
+function WarehouseCreateModal({onSave,close}:{onSave:(w:Warehouse,q:Partial<WarehouseStock>)=>Promise<boolean>;close:()=>void}){const [name,setName]=useState("");const [region,setRegion]=useState("");const [department,setDepartment]=useState("");const [province,setProvince]=useState("");const [district,setDistrict]=useState("");const items:[keyof WarehouseStock,string][]=warehouseStockItems({name,department,province,district});const [q,setQ]=useState<Record<string,string>>({});const [saving,setSaving]=useState(false);const saveModal=async()=>{if(saving)return;if(!name.trim()||!region.trim()||!department.trim()||!province.trim()||!district.trim())return;const warehouse:Warehouse={id:`ALM-${crypto.randomUUID()}`,name:name.trim().toUpperCase(),region:region.trim().toUpperCase(),department:department.trim().toUpperCase(),province:province.trim().toUpperCase(),district:district.trim().toUpperCase(),status:"ACTIVO",marketIds:[],stock:{},updatedAt:new Date().toISOString()};const quantities=Object.fromEntries(items.map(([id])=>[id,Math.max(0,Math.floor(Number(q[id])||0))])) as Partial<WarehouseStock>;setSaving(true);try{if(await onSave(warehouse,quantities))close();}finally{setSaving(false);}};return <Modal title="Nuevo almacén" detail="Registra el almacén y su stock inicial." close={close}><div className="form-grid"><Field label="Nombre de Almacén *"><Input value={name} onChange={setName}/></Field><Field label="Región *"><Input value={region} onChange={setRegion}/></Field><Field label="Departamento *"><Input value={department} onChange={setDepartment}/></Field><Field label="Provincia *"><Input value={province} onChange={setProvince}/></Field><Field label="Distrito *"><Input value={district} onChange={setDistrict}/></Field>{items.map(([id,label])=><Field key={id} label={`Stock inicial - ${label}`}><Input type="number" min={0} step={1} value={q[id]||""} onChange={v=>setQ(x=>({...x,[id]:v}))}/></Field>)}</div><div className="modal-actions"><Btn variant="outline" onClick={close}>Cancelar</Btn><Btn disabled={saving} onClick={saveModal}>{saving?"Guardando...":"Guardar almacén"}</Btn></div></Modal>}
 function WarehouseEditModal({warehouse,onSave,close}:{warehouse:Warehouse;onSave:(w:Warehouse)=>Promise<boolean>;close:()=>void}){const [name,setName]=useState(warehouse.name);const [region,setRegion]=useState(warehouse.region);const [department,setDepartment]=useState(warehouse.department);const [province,setProvince]=useState(warehouse.province);const [district,setDistrict]=useState(warehouse.district);const [status,setStatus]=useState<Status>(warehouse.status);return <Modal title="Editar almacén" detail={warehouse.name} close={close}><div className="form-grid"><Field label="Nombre de Almacén *"><Input value={name} onChange={setName}/></Field><Field label="Región *"><Input value={region} onChange={setRegion}/></Field><Field label="Departamento *"><Input value={department} onChange={setDepartment}/></Field><Field label="Provincia *"><Input value={province} onChange={setProvince}/></Field><Field label="Distrito *"><Input value={district} onChange={setDistrict}/></Field><SelectField label="Estado" value={status} onChange={v=>setStatus(v as Status)} items={[{value:"ACTIVO",label:"Activo"},{value:"INACTIVO",label:"Inactivo"}]}/></div><div className="modal-actions"><Btn variant="outline" onClick={close}>Cancelar</Btn><Btn onClick={()=>void onSave({...warehouse,name:name.trim().toUpperCase(),region:region.trim().toUpperCase(),department:department.trim().toUpperCase(),province:province.trim().toUpperCase(),district:district.trim().toUpperCase(),status,updatedAt:new Date().toISOString()})} testId="button-save-warehouse-edit">Guardar cambios</Btn></div></Modal>}
-function WarehouseRechargeModal({warehouse,onSave,close}:{warehouse:Warehouse;onSave:(w:Warehouse,q:Partial<WarehouseStock>)=>Promise<boolean>;close:()=>void}){const items:[keyof WarehouseStock,string][]=[["PANETON_900G","Panetón 900 g"],["PANETON_85G","Panetón 85 g"],["AVENA","Avena"],["BATEA","Batea"],["MANDIL","Mandil"],["SPAGHETTI","Spaghetti"]];const [q,setQ]=useState<Record<string,string>>({});return <Modal title="Reabastecer almacén" detail={`${warehouse.name} · Las cantidades se sumarán al saldo actual.`} close={close}><div className="form-grid">{items.map(([id,label])=><Field key={id} label={`${label} · actual: ${warehouse.stock?.[id]||0}`}><Input type="number" min={0} step={1} value={q[id]||""} onChange={v=>setQ(x=>({...x,[id]:v}))}/></Field>)}</div><div className="modal-actions"><Btn variant="outline" onClick={close}>Cancelar</Btn><Btn onClick={async()=>{const quantities=Object.fromEntries(items.map(([id])=>[id,Math.max(0,Math.floor(Number(q[id])||0))])) as Partial<WarehouseStock>;if(!Object.values(quantities).some(v=>Number(v)>0))return;await onSave(warehouse,quantities);}}><Plus/> Reabastecer</Btn></div></Modal>}
+function WarehouseRechargeModal({warehouse,onSave,close}:{warehouse:Warehouse;onSave:(w:Warehouse,q:Partial<WarehouseStock>)=>Promise<boolean>;close:()=>void}){const items:[keyof WarehouseStock,string][]=warehouseStockItems(warehouse);const [q,setQ]=useState<Record<string,string>>({});return <Modal title="Reabastecer almacén" detail={`${warehouse.name} · Las cantidades se sumarán al saldo actual.`} close={close}><div className="form-grid">{items.map(([id,label])=><Field key={id} label={`${label} · actual: ${warehouse.stock?.[id]||0}`}><Input type="number" min={0} step={1} value={q[id]||""} onChange={v=>setQ(x=>({...x,[id]:v}))}/></Field>)}</div><div className="modal-actions"><Btn variant="outline" onClick={close}>Cancelar</Btn><Btn onClick={async()=>{const quantities=Object.fromEntries(items.map(([id])=>[id,Math.max(0,Math.floor(Number(q[id])||0))])) as Partial<WarehouseStock>;if(!Object.values(quantities).some(v=>Number(v)>0))return;await onSave(warehouse,quantities);}}><Plus/> Reabastecer</Btn></div></Modal>}
 
-function WarehouseInitialStockModal({warehouse,initialQuantities,onSave,close}:{warehouse:Warehouse;initialQuantities:Partial<WarehouseStock>;onSave:(w:Warehouse,q:Partial<WarehouseStock>,note:string)=>Promise<boolean>;close:()=>void}){const items:[keyof WarehouseStock,string][]=[["PANETON_900G","Panetón 900 g"],["PANETON_85G","Panetón 85 g"],["AVENA","Avena"],["BATEA","Batea"],["MANDIL","Mandil"],["SPAGHETTI","Spaghetti"]];const [q,setQ]=useState<Record<string,string>>(()=>Object.fromEntries(items.map(([id])=>[id,String(Math.max(0,Number(initialQuantities[id])||0))])));const [note,setNote]=useState("");const [saving,setSaving]=useState(false);const quantities=Object.fromEntries(items.map(([id])=>[id,Math.max(0,Math.floor(Number(q[id])||0))])) as Partial<WarehouseStock>;const changed=items.some(([id])=>(Number(quantities[id])||0)!==(Number(initialQuantities[id])||0));return <Modal title="Modificar stock inicial" detail={`${warehouse.name} · Corrige únicamente las cantidades con las que inició el almacén.`} close={close}><div className="notice"><strong>Se conservarán ventas, canjes, degustaciones, recargas, traslados y demás movimientos.</strong><p>El saldo actual se ajustará solo por la diferencia entre el stock inicial anterior y el nuevo. La corrección quedará registrada para futuras regularizaciones.</p></div><div className="form-grid">{items.map(([id,label])=><Field key={id} label={`${label} · inicial actual: ${Number(initialQuantities[id])||0}`}><Input type="number" min={0} step={1} value={q[id]||"0"} onChange={v=>setQ(x=>({...x,[id]:v}))}/></Field>)}<Field label="Motivo de la corrección *" className="full-field"><textarea className="input textarea" value={note} onChange={e=>setNote(e.target.value)} maxLength={300} rows={3} placeholder="Ej.: El stock inicial de Avena fue registrado como 500 y debía ser 450."/></Field></div><div className="modal-actions"><Btn variant="outline" disabled={saving} onClick={close}>Cancelar</Btn><Btn disabled={!changed||!note.trim()||saving} onClick={async()=>{setSaving(true);try{await onSave(warehouse,quantities,note.trim());}finally{setSaving(false);}}}><Pencil/> {saving?"Guardando...":"Guardar stock inicial"}</Btn></div></Modal>}
+function WarehouseInitialStockModal({warehouse,initialQuantities,onSave,close}:{warehouse:Warehouse;initialQuantities:Partial<WarehouseStock>;onSave:(w:Warehouse,q:Partial<WarehouseStock>,note:string)=>Promise<boolean>;close:()=>void}){const items:[keyof WarehouseStock,string][]=warehouseStockItems(warehouse);const [q,setQ]=useState<Record<string,string>>(()=>Object.fromEntries(items.map(([id])=>[id,String(Math.max(0,Number(initialQuantities[id])||0))])));const [note,setNote]=useState("");const [saving,setSaving]=useState(false);const quantities=Object.fromEntries(items.map(([id])=>[id,Math.max(0,Math.floor(Number(q[id])||0))])) as Partial<WarehouseStock>;const changed=items.some(([id])=>(Number(quantities[id])||0)!==(Number(initialQuantities[id])||0));return <Modal title="Modificar stock inicial" detail={`${warehouse.name} · Corrige únicamente las cantidades con las que inició el almacén.`} close={close}><div className="notice"><strong>Se conservarán ventas, canjes, degustaciones, recargas, traslados y demás movimientos.</strong><p>El saldo actual se ajustará solo por la diferencia entre el stock inicial anterior y el nuevo. La corrección quedará registrada para futuras regularizaciones.</p></div><div className="form-grid">{items.map(([id,label])=><Field key={id} label={`${label} · inicial actual: ${Number(initialQuantities[id])||0}`}><Input type="number" min={0} step={1} value={q[id]||"0"} onChange={v=>setQ(x=>({...x,[id]:v}))}/></Field>)}<Field label="Motivo de la corrección *" className="full-field"><textarea className="input textarea" value={note} onChange={e=>setNote(e.target.value)} maxLength={300} rows={3} placeholder="Ej.: El stock inicial de Avena fue registrado como 500 y debía ser 450."/></Field></div><div className="modal-actions"><Btn variant="outline" disabled={saving} onClick={close}>Cancelar</Btn><Btn disabled={!changed||!note.trim()||saving} onClick={async()=>{setSaving(true);try{await onSave(warehouse,quantities,note.trim());}finally{setSaving(false);}}}><Pencil/> {saving?"Guardando...":"Guardar stock inicial"}</Btn></div></Modal>}
 
-function WarehouseSubtractModal({warehouse,onSave,close}:{warehouse:Warehouse;onSave:(w:Warehouse,q:Partial<WarehouseStock>,note:string)=>Promise<boolean>;close:()=>void}){const items:[keyof WarehouseStock,string][]=[["PANETON_900G","Panetón 900 g"],["PANETON_85G","Panetón 85 g"],["AVENA","Avena"],["BATEA","Batea"],["MANDIL","Mandil"],["SPAGHETTI","Spaghetti"]];const [q,setQ]=useState<Record<string,string>>({});const [note,setNote]=useState("");const [saving,setSaving]=useState(false);const quantities=Object.fromEntries(items.map(([id])=>[id,Math.max(0,Math.floor(Number(q[id])||0))])) as Partial<WarehouseStock>;const hasQuantity=Object.values(quantities).some(v=>Number(v)>0);const exceedsStock=items.some(([id])=>(Number(quantities[id])||0)>(Number(warehouse.stock?.[id])||0));return <Modal title="Restar stock" detail={`${warehouse.name} · Corrección manual del saldo disponible.`} close={close}><div className="notice"><strong>Esta acción no elimina movimientos históricos.</strong><p>Solo corrige el saldo actual y deja trazabilidad del ajuste. Nunca permitirá que el stock quede negativo.</p></div><div className="form-grid">{items.map(([id,label])=><Field key={id} label={`${label} · actual: ${warehouse.stock?.[id]||0}`}><Input type="number" min={0} max={Number(warehouse.stock?.[id])||0} step={1} value={q[id]||""} onChange={v=>setQ(x=>({...x,[id]:v}))}/></Field>)}<Field label="Motivo del ajuste *" className="full-field"><textarea className="input textarea" value={note} onChange={e=>setNote(e.target.value)} maxLength={300} rows={3} placeholder="Ej.: Se ingresaron 20 unidades de más por error."/></Field></div>{exceedsStock&&<p className="modal-error">No puedes restar una cantidad mayor al stock disponible.</p>}<div className="modal-actions"><Btn variant="outline" disabled={saving} onClick={close}>Cancelar</Btn><Btn disabled={!hasQuantity||!note.trim()||exceedsStock||saving} onClick={async()=>{setSaving(true);try{await onSave(warehouse,quantities,note.trim());}finally{setSaving(false);}}}><Minus/> {saving?"Guardando...":"Restar stock"}</Btn></div></Modal>}
+function WarehouseSubtractModal({warehouse,onSave,close}:{warehouse:Warehouse;onSave:(w:Warehouse,q:Partial<WarehouseStock>,note:string)=>Promise<boolean>;close:()=>void}){const items:[keyof WarehouseStock,string][]=warehouseStockItems(warehouse);const [q,setQ]=useState<Record<string,string>>({});const [note,setNote]=useState("");const [saving,setSaving]=useState(false);const quantities=Object.fromEntries(items.map(([id])=>[id,Math.max(0,Math.floor(Number(q[id])||0))])) as Partial<WarehouseStock>;const hasQuantity=Object.values(quantities).some(v=>Number(v)>0);const exceedsStock=items.some(([id])=>(Number(quantities[id])||0)>(Number(warehouse.stock?.[id])||0));return <Modal title="Restar stock" detail={`${warehouse.name} · Corrección manual del saldo disponible.`} close={close}><div className="notice"><strong>Esta acción no elimina movimientos históricos.</strong><p>Solo corrige el saldo actual y deja trazabilidad del ajuste. Nunca permitirá que el stock quede negativo.</p></div><div className="form-grid">{items.map(([id,label])=><Field key={id} label={`${label} · actual: ${warehouse.stock?.[id]||0}`}><Input type="number" min={0} max={Number(warehouse.stock?.[id])||0} step={1} value={q[id]||""} onChange={v=>setQ(x=>({...x,[id]:v}))}/></Field>)}<Field label="Motivo del ajuste *" className="full-field"><textarea className="input textarea" value={note} onChange={e=>setNote(e.target.value)} maxLength={300} rows={3} placeholder="Ej.: Se ingresaron 20 unidades de más por error."/></Field></div>{exceedsStock&&<p className="modal-error">No puedes restar una cantidad mayor al stock disponible.</p>}<div className="modal-actions"><Btn variant="outline" disabled={saving} onClick={close}>Cancelar</Btn><Btn disabled={!hasQuantity||!note.trim()||exceedsStock||saving} onClick={async()=>{setSaving(true);try{await onSave(warehouse,quantities,note.trim());}finally{setSaving(false);}}}><Minus/> {saving?"Guardando...":"Restar stock"}</Btn></div></Modal>}
 
 function CatalogProductModal({
   product,
@@ -5788,9 +5880,13 @@ function SaleEditModal({
   // Multiplicador desde 80 planchas también para Excepcional y Solo Avena.
   const editSpecialMultiplier =
     sale.mode === "PLANCHAS" && (sale.planchas || 0) >= 80 && !saleMiniOnly ? planchaMultiplier : 1;
+  const editZoneProgram =
+    sale.canjeProgram === "LECHE_CUSCO" || sale.canjeProgram === "CANJE_HUARAZ" ? sale.canjeProgram : null;
   const calculatedRequirements =
     punoWithoutCanje
       ? zeroRedemptionStock()
+      : editZoneProgram
+      ? scaleCanjeItems(zoneCanjeItems(editZoneProgram, sale.mode, Number(sale.units) || 0, Number(sale.planchas) || 0, saleMiniOnly), editSpecialMultiplier)
       : editExceptional
       ? scaleCanjeItems(exceptionalCanjeItems(sale.mode, Number(sale.units) || 0, Number(sale.planchas) || 0, saleMiniOnly, editAntigua), editSpecialMultiplier)
       : editSoloAvenaPlanchas
@@ -6089,7 +6185,14 @@ function SaleEditModal({
                 </div>
               </div>
               <div className="form-grid" style={{ marginTop: 12 }}>
-                {redemptionItems.map((item) => (
+                {redemptionItemsForWarehouse(saleWarehouse)
+                  .filter((item) =>
+                    editZoneProgram
+                      ? ZONE_REDEMPTION_ITEM_IDS[editZoneProgram === "LECHE_CUSCO" ? "CUSCO" : "HUARAZ"].includes(item.id) ||
+                        (Number(effectiveRequirements[item.id]) || 0) > 0
+                      : true,
+                  )
+                  .map((item) => (
                   <Field key={item.id} label={item.label + " entregado"}>
                     <Input
                       type="number"
@@ -6718,6 +6821,8 @@ function RedemptionRulesModule({
                 { value: "EXCEPCIONAL", label: "Excepcional · Spaghetti + Bateas" },
                 { value: "SOLO_AVENA_ANTIGUA", label: "Solo Avena antigua" },
                 { value: "EXCEPCIONAL_ANTIGUA", label: "Excepcional antigua (solo Spaghetti)" },
+                { value: "LECHE_CUSCO", label: "Leche · solo almacén Cusco y sus mercados" },
+                { value: "CANJE_HUARAZ", label: "Huaraz · Todinnito, Gorro, Polo y Chaleco (solo almacén Huaraz)" },
               ]}
             />
             <SelectField
@@ -6866,7 +6971,18 @@ function RedemptionRulesModule({
           </Field>
 
           <div className="form-grid">
-            {redemptionItems.map((item) => (
+            {redemptionItems
+              .filter((item) => {
+                const program = redemptionRuleProgram(editing);
+                const allowed =
+                  program === "LECHE_CUSCO"
+                    ? ZONE_REDEMPTION_ITEM_IDS.CUSCO
+                    : program === "CANJE_HUARAZ"
+                      ? ZONE_REDEMPTION_ITEM_IDS.HUARAZ
+                      : BASE_REDEMPTION_ITEM_IDS;
+                return allowed.includes(item.id) || (Number(editing.items[item.id]) || 0) > 0;
+              })
+              .map((item) => (
               <Field key={item.id} label={item.label + " bonifica"}>
                 <Input
                   type="number"
@@ -8264,7 +8380,7 @@ function LegacySalesDashboard({
 function WarehouseStockSummary() {
   const [warehouses,setWarehouses]=useState<Warehouse[]>([]);
   useEffect(()=>{void fetch("/api/app-storage/warehouses").then(async r=>{const p=await r.json();if(r.ok)setWarehouses(Array.isArray(p.warehouses)?p.warehouses:[]);}).catch(()=>setWarehouses([]));},[]);
-  return <section className="panel"><div className="panel-header"><div><h2>Stock actual de Almacenes</h2><p>Existencias centralizadas. Los promotores ya no administran stock personal.</p></div></div><div className="panel-body summary-table-wrap">{warehouses.length?<div className="stock-reconciliation-table"><div className="stock-reconciliation-row header"><span>Almacén</span><span>Panetón 900 g</span><span>Panetón 85 g</span><span>Avena</span><span>Batea</span><span>Mandil</span><span>Spaghetti</span></div>{warehouses.map(w=><div className="stock-reconciliation-row" key={w.id}><div><strong>{w.name}</strong><small>{w.department} · {w.province} · {w.district}</small></div><span>{Number(w.stock?.PANETON_900G)||0}</span><span>{Number(w.stock?.PANETON_85G)||0}</span><span>{Number(w.stock?.AVENA)||0}</span><span>{Number(w.stock?.BATEA)||0}</span><span>{Number(w.stock?.MANDIL)||0}</span><span>{Number(w.stock?.SPAGHETTI)||0}</span></div>)}</div>:<Empty title="Sin almacenes" detail="No hay existencias de almacén disponibles."/>}</div></section>;
+  return <section className="panel"><div className="panel-header"><div><h2>Stock actual de Almacenes</h2><p>Existencias centralizadas. Los promotores ya no administran stock personal.</p></div></div><div className="panel-body summary-table-wrap">{warehouses.length?<div className="stock-reconciliation-table"><div className="stock-reconciliation-row header"><span>Almacén</span><span>Panetón 900 g</span><span>Panetón 85 g</span><span>Avena</span><span>Batea</span><span>Mandil</span><span>Spaghetti</span><span>Canjes de zona</span></div>{warehouses.map(w=><div className="stock-reconciliation-row" key={w.id}><div><strong>{w.name}</strong><small>{w.department} · {w.province} · {w.district}</small></div><span>{Number(w.stock?.PANETON_900G)||0}</span><span>{Number(w.stock?.PANETON_85G)||0}</span><span>{Number(w.stock?.AVENA)||0}</span><span>{Number(w.stock?.BATEA)||0}</span><span>{Number(w.stock?.MANDIL)||0}</span><span>{Number(w.stock?.SPAGHETTI)||0}</span><span>{redemptionItemsForWarehouse(w).filter(item=>!BASE_REDEMPTION_ITEM_IDS.includes(item.id)).map(item=>`${item.label}: ${Number(w.stock?.[item.id])||0}`).join(" · ")||"—"}</span></div>)}</div>:<Empty title="Sin almacenes" detail="No hay existencias de almacén disponibles."/>}</div></section>;
 }
 
 function SalesDashboard({
@@ -13336,6 +13452,9 @@ function PromoterApp({
     : new Date();
   // Canje Excepcional y Solo Avena: en todos los mercados, salvo zonas sin canje (Juliaca y Puno).
   const exceptionalAllowed = !forcedWithoutCanje;
+  // Mecánicas de zona (Leche en Cusco, Huaraz): solo en el almacén de la zona y sus mercados.
+  const saleCanjeZone = canjeZoneOfLocation(selectedWarehouse) || (selectedWarehouse ? null : canjeZoneOfLocation(selectedMarket));
+  const zoneCanjeProgram = saleCanjeZone ? ZONE_CANJE_PROGRAM[saleCanjeZone] : null;
   // Tradicional nueva: solo para ventas con fecha desde el 25/11.
   const nuevaTradicionalAllowed = saleDate.getTime() >= TRADICIONAL_NUEVA_DESDE.getTime();
   // Antes del 25/11 cada tipo usa su versión antigua.
@@ -13343,6 +13462,10 @@ function PromoterApp({
     ? "TRADICIONAL"
     : sinCanjeChosen
     ? "SIN_CANJE"
+    : (canjeProgram === "LECHE_CUSCO" || canjeProgram === "CANJE_HUARAZ")
+      ? canjeProgram === zoneCanjeProgram
+        ? canjeProgram
+        : nuevaTradicionalAllowed ? "EXCEPCIONAL_BATEAS" : "TRADICIONAL"
     : (canjeProgram === "EXCEPCIONAL" || canjeProgram === "EXCEPCIONAL_ANTIGUA") && !exceptionalAllowed
       ? "TRADICIONAL"
       : (!nuevaTradicionalAllowed || tacnaNuevaBlocked) && canjeProgram in CANJE_ANTIGUA_OF
@@ -13354,7 +13477,8 @@ function PromoterApp({
   const soloAvenaCanje = canjeGroup === "SOLO_AVENA";
   const antiguaCanje = effectiveCanjeProgram === "EXCEPCIONAL_ANTIGUA" || effectiveCanjeProgram === "SOLO_AVENA_ANTIGUA";
   const exceptionalBateasCanje = effectiveCanjeProgram === "EXCEPCIONAL_BATEAS";
-  const availablePlanchaAccessories = planchas >= 10 && !miniOnlyPlancha && !exceptionalCanje && !exceptionalBateasCanje
+  const zoneCanje = effectiveCanjeProgram === "LECHE_CUSCO" || effectiveCanjeProgram === "CANJE_HUARAZ";
+  const availablePlanchaAccessories = planchas >= 10 && !miniOnlyPlancha && !exceptionalCanje && !exceptionalBateasCanje && !zoneCanje
     ? soloAvenaCanje
       ? (["NINGUNO" as const])
       : (["MANDIL" as const, "BATEA" as const, "NINGUNO" as const])
@@ -13387,8 +13511,12 @@ function PromoterApp({
     if (planchas < 80 && planchaMultiplier !== 1) setPlanchaMultiplier(1);
   }, [planchas, planchaMultiplier]);
 
+  // La leche es solo para Todinno / Costa / Pasqualino (mayor a 800 g): si la venta lleva minis, no hay leche.
+  const lecheBlockedByMinis =
+    effectiveCanjeProgram === "LECHE_CUSCO" &&
+    (mode !== "PLANCHAS" || normalizedPlanchaLines.some((line) => MINI_HALF_PLANCHA_SKUS.has(canonicalMiniSku(line.sku, line.product?.label))));
   const masterRuleMatch =
-    !saleWithoutCanje && redemptionRulesLoaded
+    !saleWithoutCanje && redemptionRulesLoaded && !lecheBlockedByMinis
       ? resolveRedemptionRule(
           redemptionRules.filter((rule) => redemptionRuleProgram(rule) === effectiveCanjeProgram),
           {
@@ -13409,7 +13537,7 @@ function PromoterApp({
       : null;
 
   const bonusProducts =
-    saleWithoutCanje || redemptionRulesLoaded || exceptionalCanje || soloAvenaCanje || exceptionalBateasCanje
+    saleWithoutCanje || redemptionRulesLoaded || exceptionalCanje || soloAvenaCanje || exceptionalBateasCanje || zoneCanje
       ? []
       : bonusProductsFor(
           mode,
@@ -13427,9 +13555,11 @@ function PromoterApp({
       : mode === "UNIDADES" && unitQty >= 3 && unitQty <= 5
         ? 1
         : 0;
-  const canjeCount = exceptionalCanje
+  const canjeCount = lecheBlockedByMinis
+    ? 0
+    : exceptionalCanje
     ? 1
-    : (soloAvenaCanje || exceptionalBateasCanje) && !masterRuleMatch
+    : (soloAvenaCanje || exceptionalBateasCanje || zoneCanje) && !masterRuleMatch
     ? mode === "UNIDADES"
       ? automaticUnitCanjeCount
       : 1
@@ -13453,8 +13583,17 @@ function PromoterApp({
         planchaMultiplier,
       );
   const requiredRedemptions =
-    saleWithoutCanje
+    saleWithoutCanje || lecheBlockedByMinis
       ? ({} as Partial<RedemptionStock>)
+      : zoneCanje
+        ? masterRuleMatch
+          ? masterRuleMatch.items
+          : redemptionRulesLoaded
+          ? ({} as Partial<RedemptionStock>)
+          : scaleCanjeItems(
+              zoneCanjeItems(effectiveCanjeProgram as "LECHE_CUSCO" | "CANJE_HUARAZ", mode, total, planchas, miniOnlyPlancha),
+              mode === "PLANCHAS" && planchas >= 80 && !miniOnlyPlancha ? planchaMultiplier : 1,
+            )
       : miniHalfPlanchaCanje
         ? ((exceptionalCanje ? { SPAGHETTI: 1 } : { AVENA: 2 }) as Partial<RedemptionStock>)
         : miniPlanchaCanje
@@ -14698,6 +14837,8 @@ function PromoterApp({
                 ["TRADICIONAL", "Tradicional"],
                 ["SOLO_AVENA", "Solo Avena"],
                 ...(exceptionalAllowed ? ([["EXCEPCIONAL", "Excepcional"]] as const) : []),
+                ...(zoneCanjeProgram === "LECHE_CUSCO" ? ([["LECHE_CUSCO", "Leche (Cusco)"]] as const) : []),
+                ...(zoneCanjeProgram === "CANJE_HUARAZ" ? ([["CANJE_HUARAZ", "Huaraz"]] as const) : []),
                 ["SIN_CANJE", "Venta sin canjes"],
               ] as const).map(([group, label]) => {
                 const active = canjeGroup === group;
@@ -14718,7 +14859,9 @@ function PromoterApp({
                     <small>
                       {group === "SIN_CANJE"
                         ? "Solo la venta del Panetón"
-                        : nuevaTradicionalAllowed
+                        : group === "LECHE_CUSCO" || group === "CANJE_HUARAZ"
+                          ? versions.nuevaDetail
+                          : nuevaTradicionalAllowed
                           ? "Nueva (desde 25/11) o Antigua"
                           : "Versión antigua"}
                     </small>
@@ -14732,7 +14875,13 @@ function PromoterApp({
                 <p>Solo se registra la venta del Panetón: no lleva combos ni descuenta productos de canje del Almacén.</p>
               </div>
             )}
-            {nuevaTradicionalAllowed && !sinCanjeChosen && (
+            {lecheBlockedByMinis && (
+              <div className="notice" data-testid="notice-leche-sin-minis">
+                <strong>Canje Leche (Cusco)</strong>
+                <p>La leche solo aplica a planchas de Todinno, Costa o Pasqualino (mayor a 800 g). Esta venta no lleva leche.</p>
+              </div>
+            )}
+            {nuevaTradicionalAllowed && !sinCanjeChosen && !zoneCanje && (
               <div className="canje-program-sub" role="radiogroup" aria-label="Escala" data-testid="canje-escala">
                 <span className="canje-program-sub-label">
                   Escala {canjeGroup === "TRADICIONAL" ? "Tradicional" : canjeGroup === "SOLO_AVENA" ? "Solo Avena" : "Excepcional"}

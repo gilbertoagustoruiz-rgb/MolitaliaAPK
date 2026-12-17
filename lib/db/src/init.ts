@@ -605,6 +605,48 @@ export async function ensureDatabaseSchema() {
       ('RR-EXC-P81','EXC_PLANCHAS_81','Excepcional · 81 planchas o más','PLANCHAS','PLANCHAS',81,null,false,false,null,ARRAY[]::text[],'NINGUNO','{"SPAGHETTI":160,"BATEA":9}'::jsonb,30,'ACTIVO','{"program":"EXCEPCIONAL","description":"81 planchas o más = 160 Spaghetti + 9 Bateas"}'::jsonb)
     ON CONFLICT (id) DO NOTHING;
 
+    -- Mecánica LECHE CUSCO (programa LECHE_CUSCO): solo en el almacén de Cusco y sus mercados.
+    -- Por bloques como la Tradicional: 4 = 5 botellas · 10 = 14 · 80 = 104 · 81 o más = bloque 80 + bloque 10.
+    -- 1 a 3 planchas, unidades y minis no llevan leche.
+    INSERT INTO redemption_rules (
+      id,code,name,sale_mode,quantity_basis,min_quantity,max_quantity,min_exclusive,
+      repeatable,step_quantity,eligible_skus,accessory,items,priority,status,data
+    ) VALUES
+      ('RR-LEC-P4','LEC_PLANCHAS_4','Leche Cusco · 4 planchas','PLANCHAS','PLANCHAS',4,4,false,false,null,ARRAY[]::text[],'NINGUNO','{"LECHE":5}'::jsonb,30,'ACTIVO','{"program":"LECHE_CUSCO","description":"4 planchas = 5 botellas de leche"}'::jsonb),
+      ('RR-LEC-P5','LEC_PLANCHAS_5','Leche Cusco · 5 a 7 planchas','PLANCHAS','PLANCHAS',5,7,false,false,null,ARRAY[]::text[],'NINGUNO','{"LECHE":5}'::jsonb,30,'ACTIVO','{"program":"LECHE_CUSCO","description":"5 a 7 planchas = 5 botellas de leche"}'::jsonb),
+      ('RR-LEC-P8','LEC_PLANCHAS_8','Leche Cusco · 8 a 9 planchas','PLANCHAS','PLANCHAS',8,9,false,false,null,ARRAY[]::text[],'NINGUNO','{"LECHE":10}'::jsonb,30,'ACTIVO','{"program":"LECHE_CUSCO","description":"8 a 9 planchas = 10 botellas de leche"}'::jsonb),
+      ('RR-LEC-P10','LEC_PLANCHAS_10','Leche Cusco · 10 planchas','PLANCHAS','PLANCHAS',10,10,false,false,null,ARRAY[]::text[],'NINGUNO','{"LECHE":14}'::jsonb,30,'ACTIVO','{"program":"LECHE_CUSCO","description":"10 planchas = 14 botellas de leche"}'::jsonb),
+      ('RR-LEC-P11','LEC_PLANCHAS_11','Leche Cusco · 11 a 13 planchas','PLANCHAS','PLANCHAS',11,13,false,false,null,ARRAY[]::text[],'NINGUNO','{"LECHE":14}'::jsonb,30,'ACTIVO','{"program":"LECHE_CUSCO","description":"11 a 13 planchas = 14 botellas de leche"}'::jsonb),
+      ('RR-LEC-P14','LEC_PLANCHAS_14','Leche Cusco · 14 a 19 planchas','PLANCHAS','PLANCHAS',14,19,false,false,null,ARRAY[]::text[],'NINGUNO','{"LECHE":19}'::jsonb,30,'ACTIVO','{"program":"LECHE_CUSCO","description":"14 a 19 planchas = 19 botellas de leche"}'::jsonb),
+      ('RR-LEC-P20','LEC_PLANCHAS_20','Leche Cusco · 20 a 79 planchas','PLANCHAS','PLANCHAS',20,79,false,false,null,ARRAY[]::text[],'NINGUNO','{"LECHE":28}'::jsonb,30,'ACTIVO','{"program":"LECHE_CUSCO","description":"20 a 79 planchas = 28 botellas de leche"}'::jsonb),
+      ('RR-LEC-P80','LEC_PLANCHAS_80','Leche Cusco · 80 planchas','PLANCHAS','PLANCHAS',80,80,false,false,null,ARRAY[]::text[],'NINGUNO','{"LECHE":104}'::jsonb,30,'ACTIVO','{"program":"LECHE_CUSCO","description":"80 planchas = 104 botellas de leche"}'::jsonb),
+      ('RR-LEC-P81','LEC_PLANCHAS_81','Leche Cusco · 81 planchas o más','PLANCHAS','PLANCHAS',81,null,false,false,null,ARRAY[]::text[],'NINGUNO','{"LECHE":118}'::jsonb,30,'ACTIVO','{"program":"LECHE_CUSCO","description":"81 planchas o más = 118 botellas de leche"}'::jsonb)
+    ON CONFLICT (id) DO NOTHING;
+
+    -- Mecánica HUARAZ (programa CANJE_HUARAZ): solo en el almacén de Huaraz y sus mercados.
+    -- Por bloques: 1 = 1 Gorro · 4 = 1 Gorro + 1 Polo · 10 = 1 Chaleco + 1 Gorro + 1 Polo (80 = 2 bloques de 10).
+    -- Unidades: 1 = 1 Todinnito, 2 = 2, de 3 a 5 = 2. Minis: 1/2 plancha = 1 Todinnito, 1 plancha o más = 2.
+    INSERT INTO redemption_rules (
+      id,code,name,sale_mode,quantity_basis,min_quantity,max_quantity,min_exclusive,
+      repeatable,step_quantity,eligible_skus,accessory,items,priority,status,data
+    ) VALUES
+      ('RR-HZ-MINI-HALF','HZ_MINI_MEDIA','Huaraz · Minis 1/2 plancha','PLANCHAS','UNITS',24,24,false,false,null,ARRAY['TODINNITO-85','MINI-COSTA-MINIONS-80','MINI-COSTA-JURASSIC-80'],'NINGUNO','{"TODINNITO_CANJE":1}'::jsonb,10,'ACTIVO','{"program":"CANJE_HUARAZ","description":"Minis: 1/2 plancha (24 und) = 1 Todinnito"}'::jsonb),
+      ('RR-HZ-MINI-1','HZ_MINI_1','Huaraz · Minis 1 plancha o más','PLANCHAS','PLANCHAS',1,null,false,false,null,ARRAY['TODINNITO-85','MINI-COSTA-MINIONS-80','MINI-COSTA-JURASSIC-80'],'NINGUNO','{"TODINNITO_CANJE":2}'::jsonb,5,'ACTIVO','{"program":"CANJE_HUARAZ","description":"Minis: 1 plancha o más = 2 Todinnitos"}'::jsonb),
+      ('RR-HZ-UNI-1-2','HZ_UNI_1_2','Huaraz · 1 a 2 unidades','UNIDADES','UNITS',1,2,false,true,1,ARRAY[]::text[],'NINGUNO','{"TODINNITO_CANJE":1}'::jsonb,20,'ACTIVO','{"program":"CANJE_HUARAZ","description":"1 unidad = 1 Todinnito; 2 unidades = 2 Todinnitos"}'::jsonb),
+      ('RR-HZ-UNI-3-5','HZ_UNI_3_5','Huaraz · 3 a 5 unidades','UNIDADES','UNITS',3,5,false,false,null,ARRAY[]::text[],'NINGUNO','{"TODINNITO_CANJE":2}'::jsonb,21,'ACTIVO','{"program":"CANJE_HUARAZ","description":"3 a 5 unidades = 2 Todinnitos"}'::jsonb),
+      ('RR-HZ-P1','HZ_PLANCHAS_1','Huaraz · 1 plancha','PLANCHAS','PLANCHAS',1,1,false,false,null,ARRAY[]::text[],'NINGUNO','{"GORRO":1}'::jsonb,30,'ACTIVO','{"program":"CANJE_HUARAZ","description":"1 plancha = 1 Gorro"}'::jsonb),
+      ('RR-HZ-P2','HZ_PLANCHAS_2','Huaraz · 2 a 3 planchas','PLANCHAS','PLANCHAS',2,3,false,false,null,ARRAY[]::text[],'NINGUNO','{"GORRO":2}'::jsonb,30,'ACTIVO','{"program":"CANJE_HUARAZ","description":"2 a 3 planchas = 2 Gorro"}'::jsonb),
+      ('RR-HZ-P4','HZ_PLANCHAS_4','Huaraz · 4 planchas','PLANCHAS','PLANCHAS',4,4,false,false,null,ARRAY[]::text[],'NINGUNO','{"GORRO":1,"POLO":1}'::jsonb,30,'ACTIVO','{"program":"CANJE_HUARAZ","description":"4 planchas = 1 Gorro + 1 Polo"}'::jsonb),
+      ('RR-HZ-P5','HZ_PLANCHAS_5','Huaraz · 5 a 7 planchas','PLANCHAS','PLANCHAS',5,7,false,false,null,ARRAY[]::text[],'NINGUNO','{"GORRO":2,"POLO":1}'::jsonb,30,'ACTIVO','{"program":"CANJE_HUARAZ","description":"5 a 7 planchas = 2 Gorro + 1 Polo"}'::jsonb),
+      ('RR-HZ-P8','HZ_PLANCHAS_8','Huaraz · 8 a 9 planchas','PLANCHAS','PLANCHAS',8,9,false,false,null,ARRAY[]::text[],'NINGUNO','{"GORRO":2,"POLO":2}'::jsonb,30,'ACTIVO','{"program":"CANJE_HUARAZ","description":"8 a 9 planchas = 2 Gorro + 2 Polo"}'::jsonb),
+      ('RR-HZ-P10','HZ_PLANCHAS_10','Huaraz · 10 planchas','PLANCHAS','PLANCHAS',10,10,false,false,null,ARRAY[]::text[],'NINGUNO','{"CHALECO":1,"GORRO":1,"POLO":1}'::jsonb,30,'ACTIVO','{"program":"CANJE_HUARAZ","description":"10 planchas = 1 Chaleco + 1 Gorro + 1 Polo"}'::jsonb),
+      ('RR-HZ-P11','HZ_PLANCHAS_11','Huaraz · 11 a 13 planchas','PLANCHAS','PLANCHAS',11,13,false,false,null,ARRAY[]::text[],'NINGUNO','{"CHALECO":1,"GORRO":2,"POLO":1}'::jsonb,30,'ACTIVO','{"program":"CANJE_HUARAZ","description":"11 a 13 planchas = 1 Chaleco + 2 Gorro + 1 Polo"}'::jsonb),
+      ('RR-HZ-P14','HZ_PLANCHAS_14','Huaraz · 14 a 19 planchas','PLANCHAS','PLANCHAS',14,19,false,false,null,ARRAY[]::text[],'NINGUNO','{"CHALECO":1,"GORRO":2,"POLO":2}'::jsonb,30,'ACTIVO','{"program":"CANJE_HUARAZ","description":"14 a 19 planchas = 1 Chaleco + 2 Gorro + 2 Polo"}'::jsonb),
+      ('RR-HZ-P20','HZ_PLANCHAS_20','Huaraz · 20 a 79 planchas','PLANCHAS','PLANCHAS',20,79,false,false,null,ARRAY[]::text[],'NINGUNO','{"CHALECO":2,"GORRO":2,"POLO":2}'::jsonb,30,'ACTIVO','{"program":"CANJE_HUARAZ","description":"20 a 79 planchas = 2 Chaleco + 2 Gorro + 2 Polo"}'::jsonb),
+      ('RR-HZ-P80','HZ_PLANCHAS_80','Huaraz · 80 planchas','PLANCHAS','PLANCHAS',80,80,false,false,null,ARRAY[]::text[],'NINGUNO','{"CHALECO":2,"GORRO":2,"POLO":2}'::jsonb,30,'ACTIVO','{"program":"CANJE_HUARAZ","description":"80 planchas = 2 Chaleco + 2 Gorro + 2 Polo"}'::jsonb),
+      ('RR-HZ-P81','HZ_PLANCHAS_81','Huaraz · 81 planchas o más','PLANCHAS','PLANCHAS',81,null,false,false,null,ARRAY[]::text[],'NINGUNO','{"CHALECO":3,"GORRO":3,"POLO":3}'::jsonb,30,'ACTIVO','{"program":"CANJE_HUARAZ","description":"81 planchas o más = 3 Chaleco + 3 Gorro + 3 Polo"}'::jsonb)
+    ON CONFLICT (id) DO NOTHING;
+
     -- Planchas solo de minis (Todinnito 85 g, Mini Costa Minions 80 g, Mini Costa
     -- Jurassic 80 g): desde 1 plancha, 4 Avenas fijas (no se multiplica).
     INSERT INTO redemption_rules (
