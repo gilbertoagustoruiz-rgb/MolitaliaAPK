@@ -6215,7 +6215,7 @@ router.post("/app-storage/admin/sales", async (req, res): Promise<void> => {
             "El canje no corresponde a las planchas y fecha elegidas.",
           );
         if (bonus) {
-          const avena = planchas === 1 ? 3 : planchas === 4 ? 12 : 24;
+          const avena = planchas === 1 ? 3 : planchas === 4 ? 12 : 30;
           const spaghetti = planchas === 1 ? 1 : planchas === 4 ? 3 : 10;
           const accessory = requested.MANDIL || requested.BATEA;
           if (

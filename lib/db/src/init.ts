@@ -400,15 +400,15 @@ export async function ensureDatabaseSchema() {
       ),
       (
         'RR-ESC-005','ESCALA_5','Escala 5','PLANCHAS','PLANCHAS',10,10,false,
-        false,null,ARRAY[]::text[],'NINGUNO','{"AVENA":24,"SPAGHETTI":10}'::jsonb,50,'ACTIVO','{}'::jsonb
+        false,null,ARRAY[]::text[],'NINGUNO','{"AVENA":30,"SPAGHETTI":10}'::jsonb,50,'ACTIVO','{}'::jsonb
       ),
       (
         'RR-ESC-005-M','ESCALA_5_MANDIL','Escala 5 + Mandil','PLANCHAS','PLANCHAS',10,10,false,
-        false,null,ARRAY[]::text[],'MANDIL','{"AVENA":24,"SPAGHETTI":10,"MANDIL":1}'::jsonb,51,'ACTIVO','{}'::jsonb
+        false,null,ARRAY[]::text[],'MANDIL','{"AVENA":30,"SPAGHETTI":10,"MANDIL":1}'::jsonb,51,'ACTIVO','{}'::jsonb
       ),
       (
         'RR-ESC-005-B','ESCALA_5_BATEA','Escala 5 + Batea','PLANCHAS','PLANCHAS',10,10,false,
-        false,null,ARRAY[]::text[],'BATEA','{"AVENA":24,"SPAGHETTI":10,"BATEA":1}'::jsonb,52,'ACTIVO','{}'::jsonb
+        false,null,ARRAY[]::text[],'BATEA','{"AVENA":30,"SPAGHETTI":10,"BATEA":1}'::jsonb,52,'ACTIVO','{}'::jsonb
       ),
       (
         'RR-ESC-006','ESCALA_6','Escala 6','PLANCHAS','PLANCHAS',80,80,true,
@@ -425,15 +425,15 @@ export async function ensureDatabaseSchema() {
       -- 81 planchas o más = dinámica de 80 + dinámica de 10 (como los bloques).
       (
         'RR-ESC-007','ESCALA_7','Escala 7 · 81 planchas o más','PLANCHAS','PLANCHAS',81,null,false,
-        false,null,ARRAY[]::text[],'NINGUNO','{"AVENA":168,"SPAGHETTI":110}'::jsonb,63,'ACTIVO','{"description":"81 planchas o más = Escala 6 (80) + Escala 5 (10)"}'::jsonb
+        false,null,ARRAY[]::text[],'NINGUNO','{"AVENA":174,"SPAGHETTI":110}'::jsonb,63,'ACTIVO','{"description":"81 planchas o más = Escala 6 (80) + Escala 5 (10)"}'::jsonb
       ),
       (
         'RR-ESC-007-M','ESCALA_7_MANDIL','Escala 7 · 81 planchas o más + Mandil','PLANCHAS','PLANCHAS',81,null,false,
-        false,null,ARRAY[]::text[],'MANDIL','{"AVENA":168,"SPAGHETTI":110,"MANDIL":5}'::jsonb,64,'ACTIVO','{"description":"81 planchas o más = Escala 6 (80) + Escala 5 (10), con Mandil"}'::jsonb
+        false,null,ARRAY[]::text[],'MANDIL','{"AVENA":174,"SPAGHETTI":110,"MANDIL":5}'::jsonb,64,'ACTIVO','{"description":"81 planchas o más = Escala 6 (80) + Escala 5 (10), con Mandil"}'::jsonb
       ),
       (
         'RR-ESC-007-B','ESCALA_7_BATEA','Escala 7 · 81 planchas o más + Batea','PLANCHAS','PLANCHAS',81,null,false,
-        false,null,ARRAY[]::text[],'BATEA','{"AVENA":168,"SPAGHETTI":110,"BATEA":5}'::jsonb,65,'ACTIVO','{"description":"81 planchas o más = Escala 6 (80) + Escala 5 (10), con Batea"}'::jsonb
+        false,null,ARRAY[]::text[],'BATEA','{"AVENA":174,"SPAGHETTI":110,"BATEA":5}'::jsonb,65,'ACTIVO','{"description":"81 planchas o más = Escala 6 (80) + Escala 5 (10), con Batea"}'::jsonb
       )
     ON CONFLICT (id) DO NOTHING;
 
@@ -458,39 +458,39 @@ export async function ensureDatabaseSchema() {
       ),
       (
         'RR-ESC-005-11-13','ESCALA_5_11_13','Escala 5 · 11 a 13 planchas','PLANCHAS','PLANCHAS',11,13,false,
-        false,null,ARRAY[]::text[],'NINGUNO','{"AVENA":27,"SPAGHETTI":11}'::jsonb,53,'ACTIVO','{}'::jsonb
+        false,null,ARRAY[]::text[],'NINGUNO','{"AVENA":33,"SPAGHETTI":11}'::jsonb,53,'ACTIVO','{}'::jsonb
       ),
       (
         'RR-ESC-005-11-13-M','ESCALA_5_11_13_MANDIL','Escala 5 · 11 a 13 + Mandil','PLANCHAS','PLANCHAS',11,13,false,
-        false,null,ARRAY[]::text[],'MANDIL','{"AVENA":27,"SPAGHETTI":11,"MANDIL":1}'::jsonb,54,'ACTIVO','{}'::jsonb
+        false,null,ARRAY[]::text[],'MANDIL','{"AVENA":33,"SPAGHETTI":11,"MANDIL":1}'::jsonb,54,'ACTIVO','{}'::jsonb
       ),
       (
         'RR-ESC-005-11-13-B','ESCALA_5_11_13_BATEA','Escala 5 · 11 a 13 + Batea','PLANCHAS','PLANCHAS',11,13,false,
-        false,null,ARRAY[]::text[],'BATEA','{"AVENA":27,"SPAGHETTI":11,"BATEA":1}'::jsonb,55,'ACTIVO','{}'::jsonb
+        false,null,ARRAY[]::text[],'BATEA','{"AVENA":33,"SPAGHETTI":11,"BATEA":1}'::jsonb,55,'ACTIVO','{}'::jsonb
       ),
       (
         'RR-ESC-005-14-19','ESCALA_5_14_19','Escala 5 · 14 a 19 planchas','PLANCHAS','PLANCHAS',14,19,false,
-        false,null,ARRAY[]::text[],'NINGUNO','{"AVENA":36,"SPAGHETTI":13}'::jsonb,56,'ACTIVO','{}'::jsonb
+        false,null,ARRAY[]::text[],'NINGUNO','{"AVENA":42,"SPAGHETTI":13}'::jsonb,56,'ACTIVO','{}'::jsonb
       ),
       (
         'RR-ESC-005-14-19-M','ESCALA_5_14_19_MANDIL','Escala 5 · 14 a 19 + Mandil','PLANCHAS','PLANCHAS',14,19,false,
-        false,null,ARRAY[]::text[],'MANDIL','{"AVENA":36,"SPAGHETTI":13,"MANDIL":1}'::jsonb,57,'ACTIVO','{}'::jsonb
+        false,null,ARRAY[]::text[],'MANDIL','{"AVENA":42,"SPAGHETTI":13,"MANDIL":1}'::jsonb,57,'ACTIVO','{}'::jsonb
       ),
       (
         'RR-ESC-005-14-19-B','ESCALA_5_14_19_BATEA','Escala 5 · 14 a 19 + Batea','PLANCHAS','PLANCHAS',14,19,false,
-        false,null,ARRAY[]::text[],'BATEA','{"AVENA":36,"SPAGHETTI":13,"BATEA":1}'::jsonb,58,'ACTIVO','{}'::jsonb
+        false,null,ARRAY[]::text[],'BATEA','{"AVENA":42,"SPAGHETTI":13,"BATEA":1}'::jsonb,58,'ACTIVO','{}'::jsonb
       ),
       (
         'RR-ESC-005-20-79','ESCALA_5_20_79','Escala 5 · 20 a 79 planchas','PLANCHAS','PLANCHAS',20,79,false,
-        false,null,ARRAY[]::text[],'NINGUNO','{"AVENA":48,"SPAGHETTI":20}'::jsonb,59,'ACTIVO','{}'::jsonb
+        false,null,ARRAY[]::text[],'NINGUNO','{"AVENA":60,"SPAGHETTI":20}'::jsonb,59,'ACTIVO','{}'::jsonb
       ),
       (
         'RR-ESC-005-20-79-M','ESCALA_5_20_79_MANDIL','Escala 5 · 20 a 79 + Mandil','PLANCHAS','PLANCHAS',20,79,false,
-        false,null,ARRAY[]::text[],'MANDIL','{"AVENA":48,"SPAGHETTI":20,"MANDIL":2}'::jsonb,59,'ACTIVO','{}'::jsonb
+        false,null,ARRAY[]::text[],'MANDIL','{"AVENA":60,"SPAGHETTI":20,"MANDIL":2}'::jsonb,59,'ACTIVO','{}'::jsonb
       ),
       (
         'RR-ESC-005-20-79-B','ESCALA_5_20_79_BATEA','Escala 5 · 20 a 79 + Batea','PLANCHAS','PLANCHAS',20,79,false,
-        false,null,ARRAY[]::text[],'BATEA','{"AVENA":48,"SPAGHETTI":20,"BATEA":2}'::jsonb,59,'ACTIVO','{}'::jsonb
+        false,null,ARRAY[]::text[],'BATEA','{"AVENA":60,"SPAGHETTI":20,"BATEA":2}'::jsonb,59,'ACTIVO','{}'::jsonb
       )
     ON CONFLICT (id) DO NOTHING;
 
@@ -801,6 +801,20 @@ export async function ensureDatabaseSchema() {
         ),
         updated_at=now()
     WHERE id='RR-ESC-002';
+
+    -- Tradicional antigua (dic. 2026): bloque de 10 planchas pasa de 24 a 30 Avenas; los bloques
+    -- combinados que lo incluyen suben igual (11-13 = 10+1, 14-19 = 10+4, 20-79 = 10+10, 81+ = 80+10).
+    -- Solo se actualizan las filas que siguen con el valor anterior.
+    UPDATE redemption_rules SET items=jsonb_set(items,'{AVENA}','30'::jsonb), updated_at=now()
+    WHERE id IN ('RR-ESC-005','RR-ESC-005-M','RR-ESC-005-B') AND items->>'AVENA' = '24';
+    UPDATE redemption_rules SET items=jsonb_set(items,'{AVENA}','33'::jsonb), updated_at=now()
+    WHERE id IN ('RR-ESC-005-11-13','RR-ESC-005-11-13-M','RR-ESC-005-11-13-B') AND items->>'AVENA' = '27';
+    UPDATE redemption_rules SET items=jsonb_set(items,'{AVENA}','42'::jsonb), updated_at=now()
+    WHERE id IN ('RR-ESC-005-14-19','RR-ESC-005-14-19-M','RR-ESC-005-14-19-B') AND items->>'AVENA' = '36';
+    UPDATE redemption_rules SET items=jsonb_set(items,'{AVENA}','60'::jsonb), updated_at=now()
+    WHERE id IN ('RR-ESC-005-20-79','RR-ESC-005-20-79-M','RR-ESC-005-20-79-B') AND items->>'AVENA' = '48';
+    UPDATE redemption_rules SET items=jsonb_set(items,'{AVENA}','174'::jsonb), updated_at=now()
+    WHERE id IN ('RR-ESC-007','RR-ESC-007-M','RR-ESC-007-B') AND items->>'AVENA' = '168';
 
     CREATE INDEX IF NOT EXISTS idx_redemption_rules_active ON redemption_rules(status,priority);
     CREATE UNIQUE INDEX IF NOT EXISTS idx_warehouses_name ON warehouses(upper(name));
