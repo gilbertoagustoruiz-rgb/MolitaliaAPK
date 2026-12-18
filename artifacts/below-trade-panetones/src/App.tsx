@@ -542,7 +542,7 @@ const CANJE_GROUP_VERSIONS: Record<CanjeGroup, { nueva: CanjeProgram; antigua: C
   CANJE_HUARAZ: { nueva: "CANJE_HUARAZ", antigua: "CANJE_HUARAZ", nuevaDetail: "Todinnito, Gorro, Polo y Chaleco", antiguaDetail: "Todinnito, Gorro, Polo y Chaleco" },
 };
 // Respaldo sin Tabla Canjes cargada (debe coincidir con las escalas RR-LEC-* y RR-HZ-* del servidor).
-const LECHE_BLOCK: Record<number, number> = { 1: 0, 4: 5, 10: 14, 80: 104 };
+const LECHE_BLOCK: Record<number, number> = { 1: 0, 4: 5, 10: 14, 80: 40 };
 const HUARAZ_BLOCK: Record<number, Partial<RedemptionStock>> = {
   1: { GORRO: 1 },
   4: { GORRO: 1, POLO: 1 },

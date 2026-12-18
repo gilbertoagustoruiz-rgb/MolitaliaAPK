@@ -122,10 +122,11 @@ try {
   assert(Number((await stockOf("ALM-ZN-CUSCO")).LECHE) === 600, "El almacén de Cusco no guardó el stock de Leche.");
   assert(Number((await stockOf("ALM-ZN-HUARAZ")).CHALECO) === 20, "El almacén de Huaraz no guardó el stock de Chaleco.");
 
-  const rules = await pool.query("SELECT id, items FROM redemption_rules WHERE id IN ('RR-LEC-P10','RR-LEC-P81','RR-HZ-P14','RR-HZ-UNI-3-5')");
+  const rules = await pool.query("SELECT id, items FROM redemption_rules WHERE id IN ('RR-LEC-P10','RR-LEC-P80','RR-LEC-P81','RR-HZ-P14','RR-HZ-UNI-3-5')");
   const byId = Object.fromEntries(rules.rows.map((row) => [row.id, row.items]));
   assert(byId["RR-LEC-P10"]?.LECHE === 14, "Escala Leche 10 planchas no es 14 botellas.");
-  assert(byId["RR-LEC-P81"]?.LECHE === 118, "Escala Leche 81+ no es bloque 80 + bloque 10 (118).");
+  assert(byId["RR-LEC-P80"]?.LECHE === 40, "Escala Leche 80 planchas no es 40 botellas.");
+  assert(byId["RR-LEC-P81"]?.LECHE === 54, "Escala Leche 81+ no es bloque 80 + bloque 10 (54).");
   assert(byId["RR-HZ-P14"]?.CHALECO === 1 && byId["RR-HZ-P14"]?.GORRO === 2 && byId["RR-HZ-P14"]?.POLO === 2, "Escala Huaraz 14-19 incorrecta.");
   assert(byId["RR-HZ-UNI-3-5"]?.TODINNITO_CANJE === 2, "Escala Huaraz 3-5 unidades no es 2 Todinnitos.");
 
@@ -137,6 +138,15 @@ try {
     })] } }),
   });
   assert(Number((await stockOf("ALM-ZN-CUSCO")).LECHE) === 586, "La venta con Leche no descontó 14 botellas en Cusco.");
+
+  // 1b) Cusco: 81 planchas = bloque 80 (40) + bloque 10 (14) = 54 botellas.
+  await request("/app-storage/sync", {
+    method: "POST",
+    body: JSON.stringify({ snapshot: { sales: [planchaSale("VTA-ZN-LECHE-81", markets[0], clients[0], 81, {
+      canjeProgram: "LECHE_CUSCO", redemptionRuleId: "RR-LEC-P81", bonus: "54 Leche", redemptionItems: { LECHE: 54 },
+    })] } }),
+  });
+  assert(Number((await stockOf("ALM-ZN-CUSCO")).LECHE) === 532, `81 planchas con Leche no descontó 54 botellas (stock ${(await stockOf("ALM-ZN-CUSCO")).LECHE}).`);
 
   // 2) Huaraz: 14 planchas = bloque 10 + bloque 4 = 1 Chaleco + 2 Gorros + 2 Polos.
   await request("/app-storage/sync", {

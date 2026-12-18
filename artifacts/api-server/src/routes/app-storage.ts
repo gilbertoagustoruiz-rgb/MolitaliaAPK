@@ -520,7 +520,7 @@ function soloAvenaCanjeItems(
 }
 
 // Mecánicas de zona sin escala (respaldo). Deben coincidir con zoneCanjeItems de la app y las escalas RR-LEC-* / RR-HZ-*.
-const LECHE_BLOCK: Record<number, number> = { 1: 0, 4: 5, 10: 14, 80: 104 };
+const LECHE_BLOCK: Record<number, number> = { 1: 0, 4: 5, 10: 14, 80: 40 };
 const HUARAZ_BLOCK: Record<number, Record<string, number>> = {
   1: { GORRO: 1 },
   4: { GORRO: 1, POLO: 1 },

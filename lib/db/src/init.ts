@@ -606,7 +606,7 @@ export async function ensureDatabaseSchema() {
     ON CONFLICT (id) DO NOTHING;
 
     -- Mecánica LECHE CUSCO (programa LECHE_CUSCO): solo en el almacén de Cusco y sus mercados.
-    -- Por bloques como la Tradicional: 4 = 5 botellas · 10 = 14 · 80 = 104 · 81 o más = bloque 80 + bloque 10.
+    -- Por bloques como la Tradicional: 4 = 5 botellas · 10 = 14 · 80 = 40 · 81 o más = bloque 80 + bloque 10 (54).
     -- 1 a 3 planchas, unidades y minis no llevan leche.
     INSERT INTO redemption_rules (
       id,code,name,sale_mode,quantity_basis,min_quantity,max_quantity,min_exclusive,
@@ -619,8 +619,8 @@ export async function ensureDatabaseSchema() {
       ('RR-LEC-P11','LEC_PLANCHAS_11','Leche Cusco · 11 a 13 planchas','PLANCHAS','PLANCHAS',11,13,false,false,null,ARRAY[]::text[],'NINGUNO','{"LECHE":14}'::jsonb,30,'ACTIVO','{"program":"LECHE_CUSCO","description":"11 a 13 planchas = 14 botellas de leche"}'::jsonb),
       ('RR-LEC-P14','LEC_PLANCHAS_14','Leche Cusco · 14 a 19 planchas','PLANCHAS','PLANCHAS',14,19,false,false,null,ARRAY[]::text[],'NINGUNO','{"LECHE":19}'::jsonb,30,'ACTIVO','{"program":"LECHE_CUSCO","description":"14 a 19 planchas = 19 botellas de leche"}'::jsonb),
       ('RR-LEC-P20','LEC_PLANCHAS_20','Leche Cusco · 20 a 79 planchas','PLANCHAS','PLANCHAS',20,79,false,false,null,ARRAY[]::text[],'NINGUNO','{"LECHE":28}'::jsonb,30,'ACTIVO','{"program":"LECHE_CUSCO","description":"20 a 79 planchas = 28 botellas de leche"}'::jsonb),
-      ('RR-LEC-P80','LEC_PLANCHAS_80','Leche Cusco · 80 planchas','PLANCHAS','PLANCHAS',80,80,false,false,null,ARRAY[]::text[],'NINGUNO','{"LECHE":104}'::jsonb,30,'ACTIVO','{"program":"LECHE_CUSCO","description":"80 planchas = 104 botellas de leche"}'::jsonb),
-      ('RR-LEC-P81','LEC_PLANCHAS_81','Leche Cusco · 81 planchas o más','PLANCHAS','PLANCHAS',81,null,false,false,null,ARRAY[]::text[],'NINGUNO','{"LECHE":118}'::jsonb,30,'ACTIVO','{"program":"LECHE_CUSCO","description":"81 planchas o más = 118 botellas de leche"}'::jsonb)
+      ('RR-LEC-P80','LEC_PLANCHAS_80','Leche Cusco · 80 planchas','PLANCHAS','PLANCHAS',80,80,false,false,null,ARRAY[]::text[],'NINGUNO','{"LECHE":40}'::jsonb,30,'ACTIVO','{"program":"LECHE_CUSCO","description":"80 planchas = 40 botellas de leche"}'::jsonb),
+      ('RR-LEC-P81','LEC_PLANCHAS_81','Leche Cusco · 81 planchas o más','PLANCHAS','PLANCHAS',81,null,false,false,null,ARRAY[]::text[],'NINGUNO','{"LECHE":54}'::jsonb,30,'ACTIVO','{"program":"LECHE_CUSCO","description":"81 planchas o más = 54 botellas de leche (40 + 14)"}'::jsonb)
     ON CONFLICT (id) DO NOTHING;
 
     -- Mecánica HUARAZ (programa CANJE_HUARAZ): solo en el almacén de Huaraz y sus mercados.
@@ -815,6 +815,16 @@ export async function ensureDatabaseSchema() {
     WHERE id IN ('RR-ESC-005-20-79','RR-ESC-005-20-79-M','RR-ESC-005-20-79-B') AND items->>'AVENA' = '48';
     UPDATE redemption_rules SET items=jsonb_set(items,'{AVENA}','174'::jsonb), updated_at=now()
     WHERE id IN ('RR-ESC-007','RR-ESC-007-M','RR-ESC-007-B') AND items->>'AVENA' = '168';
+
+    -- Leche Cusco (dic. 2026): 80 planchas = 40 botellas (no 104); 81 o más = 40 + 14 = 54 (no 118).
+    UPDATE redemption_rules
+    SET items='{"LECHE":40}'::jsonb,
+        data=jsonb_set(COALESCE(data,'{}'::jsonb),'{description}',to_jsonb('80 planchas = 40 botellas de leche'::text),true), updated_at=now()
+    WHERE id='RR-LEC-P80' AND items='{"LECHE":104}'::jsonb;
+    UPDATE redemption_rules
+    SET items='{"LECHE":54}'::jsonb,
+        data=jsonb_set(COALESCE(data,'{}'::jsonb),'{description}',to_jsonb('81 planchas o más = 54 botellas de leche (40 + 14)'::text),true), updated_at=now()
+    WHERE id='RR-LEC-P81' AND items='{"LECHE":118}'::jsonb;
 
     CREATE INDEX IF NOT EXISTS idx_redemption_rules_active ON redemption_rules(status,priority);
     CREATE UNIQUE INDEX IF NOT EXISTS idx_warehouses_name ON warehouses(upper(name));
