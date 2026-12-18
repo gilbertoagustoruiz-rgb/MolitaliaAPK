@@ -88,6 +88,18 @@ export async function ensureDatabaseSchema() {
       updated_at timestamptz NOT NULL DEFAULT now()
     );
 
+    -- Módulo Dinámicas: dinámicas de canje (programas) y productos de canje. La tabla de cada dinámica
+    -- son sus filas en redemption_rules; el servidor siembra las dinámicas y productos por defecto.
+    CREATE TABLE IF NOT EXISTS canje_programs (
+      id text PRIMARY KEY,
+      data jsonb NOT NULL DEFAULT '{}'::jsonb,
+      updated_at timestamptz NOT NULL DEFAULT now()
+    );
+    CREATE TABLE IF NOT EXISTS canje_items (
+      id text PRIMARY KEY,
+      data jsonb NOT NULL DEFAULT '{}'::jsonb,
+      updated_at timestamptz NOT NULL DEFAULT now()
+    );
     CREATE TABLE IF NOT EXISTS redemption_rules (
       id text PRIMARY KEY,
       code text NOT NULL UNIQUE,
