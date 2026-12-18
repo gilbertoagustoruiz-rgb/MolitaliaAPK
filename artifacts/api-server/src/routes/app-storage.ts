@@ -415,6 +415,12 @@ function programById(id: string): CanjeProgramDef | null {
 function programLabel(id: string): string {
   return programById(id)?.name || id;
 }
+/** "Tradicional antigua" / "Tradicional nueva": grupo + versión cuando la dinámica tiene versiones. */
+function programFullLabel(id: string): string {
+  const def = programById(id);
+  if (!def) return id;
+  return def.groupName && def.versionName ? `${def.groupName} ${def.versionName.replace(/\s*\(.*\)\s*/g, "").toLowerCase()}` : def.name;
+}
 function programConfigOf(id: string): ProgramConfig {
   return canjeProgramConfigs.get(id) || EMPTY_PROGRAM_CONFIG;
 }
@@ -2783,6 +2789,154 @@ router.post("/app-storage/warehouses/regularize-puno-without-canje", async (req,
     await db.query("ROLLBACK").catch(() => undefined);
     req.log.error({ err: error }, "Unable to regularize Puno sales without canje");
     res.status(409).json({ message: error instanceof Error ? error.message : "No se pudieron regularizar las ventas de Juliaca y Puno." });
+  } finally {
+    db.release();
+  }
+});
+
+// Corrección masiva: ventas de una versión Nueva (ej. Tradicional nueva) registradas con Batea que nunca se
+// descontó del Almacén (el almacén no tenía Batea). Se pasan a su versión Antigua según las planchas vendidas:
+// se devuelve al Almacén lo que descontaron y se descuenta el canje de la Antigua. { apply:false } = vista previa.
+router.post("/app-storage/warehouses/regularize-nueva-sin-batea", async (req, res): Promise<void> => {
+  const actor = await authorizedWarehouseActor(req);
+  if (!actor) return void res.status(403).json({ message: "Solo Admin o Analista puede corregir estas ventas." });
+  const apply = req.body?.apply === true;
+  const requestedPrograms: string[] = Array.isArray(req.body?.programs)
+    ? (req.body.programs as unknown[]).map((program) => canjeCode(program)).filter(Boolean)
+    : ["EXCEPCIONAL_BATEAS"];
+  const programs = requestedPrograms.filter((program) => {
+    const def = programById(program);
+    return Boolean(def?.fallbackId && programById(def.fallbackId));
+  });
+  if (!programs.length) return void res.status(400).json({ message: "Elige al menos una dinámica Nueva." });
+  const db = await pool.connect();
+  try {
+    await db.query("BEGIN");
+    await lockInventoryLedger(db as unknown as QueryClient);
+    const salesResult = await db.query(
+      `SELECT s.id, s.market_id, s.promoter_id, s.data, m.name AS market_name
+       FROM sales s LEFT JOIN markets m ON m.id = s.market_id
+       WHERE s.data->>'canjeProgram' = ANY($1::text[])
+         AND s.data->>'mode' = 'PLANCHAS'
+         AND (s.data->>'bonus' ILIKE '%Batea%'
+              OR COALESCE(NULLIF(s.data->'redemptionRuleSnapshot'->'items'->>'BATEA','')::numeric, 0) > 0)
+         AND NOT EXISTS (SELECT 1 FROM warehouse_movements mv
+                         WHERE mv.data->>'referenceId' = 'SALE:' || s.id AND mv.item_id = 'BATEA' AND mv.quantity < 0)
+       ORDER BY s.sale_date, s.id
+       FOR UPDATE OF s`,
+      [programs],
+    );
+    const rulesResult = await db.query(
+      `SELECT id,code,name,min_quantity,max_quantity,min_exclusive,items,accessory,data
+       FROM redemption_rules
+       WHERE status='ACTIVO' AND sale_mode='PLANCHAS' AND quantity_basis='PLANCHAS'
+         AND accessory='NINGUNO' AND cardinality(eligible_skus)=0`,
+    );
+    const names = itemNames();
+    const results: Array<Record<string, unknown>> = [];
+    let corrected = 0;
+    let skipped = 0;
+    for (const row of salesResult.rows) {
+      const saleId = String(row.id);
+      const sale = isRecord(row.data) ? row.data : {};
+      const fromProgram = canjeProgramOf(sale);
+      const toProgram = programById(fromProgram)?.fallbackId || DEFAULT_PROGRAM_ID;
+      const planchas = numeric(sale, "planchas");
+      const rule = rulesResult.rows.find((candidate) => {
+        if (ruleProgramId({ data: candidate.data }) !== toProgram) return false;
+        const min = Number(candidate.min_quantity) || 0;
+        const max = candidate.max_quantity === null ? null : Number(candidate.max_quantity);
+        return (candidate.min_exclusive ? planchas > min : planchas >= min) && (max === null || planchas <= max);
+      });
+      const factor = legacyCanjeMultiplier({ ...sale, canjeProgram: toProgram }, "PLANCHAS", planchas);
+      const ruleItems = rule && isRecord(rule.items) ? rule.items : {};
+      const items: Record<string, number> = {};
+      for (const itemId of redemptionItemIds) {
+        const qty = Math.max(0, Math.floor(Number(ruleItems[itemId]) || 0)) * factor;
+        if (qty) items[itemId] = qty;
+      }
+      const label = describeItems(items, names);
+      const base = {
+        id: saleId,
+        date: value(sale, "date"),
+        market: String(row.market_name || row.market_id || ""),
+        planchas,
+        from: programFullLabel(fromProgram),
+        to: programFullLabel(toProgram),
+        before: value(sale, "bonus") || "Sin canje",
+        after: label || "Sin canje",
+      };
+      if (!rule || !label) {
+        skipped += 1;
+        results.push({ ...base, status: "OMITIDA", detail: `No hay escala de ${programFullLabel(toProgram)} para ${planchas} planchas.` });
+        continue;
+      }
+      if (!apply) {
+        results.push({ ...base, status: "PENDIENTE" });
+        continue;
+      }
+      await db.query("SAVEPOINT regularize_sale");
+      try {
+        await restoreWarehouseStockMovements(db as unknown as QueryClient, `SALE:${saleId}`, actor.id);
+        await applyWarehouseStockMovement(
+          db as unknown as QueryClient,
+          String(row.market_id),
+          items,
+          "CANJE",
+          String(row.promoter_id || actor.id),
+          `SALE:${saleId}`,
+        );
+        const now = new Date().toISOString();
+        const updated = {
+          ...sale,
+          canjeProgram: toProgram,
+          bonus: label,
+          redemptionCount: 1,
+          redemptionItems: items,
+          planchaAccessory: "NINGUNO",
+          redemptionRuleId: String(rule.id),
+          redemptionRuleCode: String(rule.code),
+          redemptionRuleName: String(rule.name),
+          redemptionRuleSnapshot: { code: rule.code, name: rule.name, items: ruleItems, accessory: "NINGUNO", appliedFactor: factor },
+          bateaRegularizedAt: now,
+          bateaRegularizedBy: actor.id,
+          bateaRegularizedFrom: { canjeProgram: fromProgram, bonus: value(sale, "bonus") || null },
+          updatedAt: now,
+        };
+        await db.query(
+          "UPDATE sales SET redemption_rule_id=$2,data=$3,record_updated_at=now(),updated_at=now() WHERE id=$1",
+          [saleId, String(rule.id), updated],
+        );
+        const movementPrefix = `CAN-${saleId}-`;
+        await db.query("DELETE FROM inventory_movements WHERE kind='CANJE' AND left(id,length($1))=$1", [movementPrefix]);
+        for (const [itemId, quantity] of Object.entries(items)) {
+          const movement = {
+            id: `${movementPrefix}${itemId}`, marketId: String(row.market_id), kind: "CANJE", itemId, quantity,
+            actorId: String(row.promoter_id || actor.id), actorName: "Promotor", promoterId: String(row.promoter_id || ""),
+            date: now, status: "SINCRONIZADA",
+          };
+          await db.query(
+            `INSERT INTO inventory_movements (id,market_id,kind,item_id,quantity,actor_id,movement_date,status,data,record_updated_at)
+             VALUES ($1,$2,'CANJE',$3,$4,$5,$6,'SINCRONIZADA',$7,$8)`,
+            [movement.id, movement.marketId, itemId, quantity, movement.actorId, now, movement, now],
+          );
+        }
+        await db.query("RELEASE SAVEPOINT regularize_sale");
+        corrected += 1;
+        results.push({ ...base, status: "CORREGIDA" });
+      } catch (error) {
+        await db.query("ROLLBACK TO SAVEPOINT regularize_sale");
+        skipped += 1;
+        results.push({ ...base, status: "OMITIDA", detail: error instanceof Error ? error.message : "No se pudo corregir." });
+      }
+    }
+    await db.query("COMMIT");
+    if (apply && corrected) bumpDataVersion();
+    res.json({ apply, programs, found: salesResult.rows.length, corrected, skipped, sales: results });
+  } catch (error) {
+    await db.query("ROLLBACK").catch(() => undefined);
+    req.log.error({ err: error }, "Unable to regularize nueva sales without Batea");
+    res.status(409).json({ message: error instanceof Error ? error.message : "No se pudieron corregir las ventas." });
   } finally {
     db.release();
   }
