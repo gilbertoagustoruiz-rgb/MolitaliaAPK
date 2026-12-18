@@ -284,6 +284,12 @@ function programById(id: string | undefined | null): CanjeProgramDef | null {
 function programLabel(id: string | undefined | null): string {
   return programById(id)?.name || String(id || "Tradicional");
 }
+/** "Tradicional antigua" / "Tradicional nueva": grupo + versión cuando la dinámica tiene versiones. */
+function programFullLabel(id: string | undefined | null): string {
+  const def = programById(id);
+  if (!def) return programLabel(id);
+  return def.groupName && def.versionName ? `${def.groupName} ${def.versionName.replace(/\s*\(.*\)\s*/g, "").toLowerCase()}` : def.name;
+}
 function programConfigOf(id: string | undefined | null): ProgramConfig {
   return (id && canjeCatalog.configs[id]) || EMPTY_PROGRAM_CONFIG;
 }
@@ -4310,6 +4316,25 @@ function WarehouseCatalog({
   const [regularizing,setRegularizing]=useState(false);
   const [septemberRegularizing,setSeptemberRegularizing]=useState(false);
   const [punoRegularizing,setPunoRegularizing]=useState(false);
+  // Corrección masiva: versiones Nuevas registradas con Batea que nunca se descontó → su versión Antigua.
+  const [bateaFixOpen,setBateaFixOpen]=useState(false);
+  const [bateaFixPrograms,setBateaFixPrograms]=useState<string[]>(["EXCEPCIONAL_BATEAS"]);
+  const [bateaFixLoading,setBateaFixLoading]=useState(false);
+  const [bateaFixResult,setBateaFixResult]=useState<{apply:boolean;found:number;corrected:number;skipped:number;sales:Array<Record<string,any>>}|null>(null);
+  const runBateaFix=async(apply:boolean)=>{
+    if(readOnly)return;
+    if(apply&&!window.confirm("Se pasarán las ventas listadas a su versión Antigua: se devuelve al Almacén lo que descontaron y se descuenta el canje de la Antigua. ¿Continuar?"))return;
+    setBateaFixLoading(true);
+    try{
+      const r=await fetch("/api/app-storage/warehouses/regularize-nueva-sin-batea",{method:"POST",headers:{"Content-Type":"application/json","x-admin-dni":user.dni,"x-admin-key":sessionAdminKey(user)},body:JSON.stringify({apply,programs:bateaFixPrograms})});
+      const text=await r.text();let p:any={};
+      try{p=text?JSON.parse(text):{};}catch{p={message:text};}
+      if(!r.ok)throw new Error(p.message||`Error HTTP ${r.status} al corregir las ventas.`);
+      setBateaFixResult(p);
+      if(apply){await load();notify(`${p.corrected||0} venta(s) pasaron a la versión Antigua.${p.skipped?` ${p.skipped} omitida(s): revisa el detalle.`:""}`,Boolean(p.skipped));}
+    }catch(e){notify(e instanceof Error?e.message:"No se pudieron corregir las ventas.",true);}
+    finally{setBateaFixLoading(false);}
+  };
   const [regularizeResult,setRegularizeResult]=useState("");
   const visibleWarehouses = allowedWarehouseIds?.length
     ? warehouses.filter((warehouse) => allowedWarehouseIds.includes(warehouse.id))
@@ -4533,10 +4558,82 @@ function WarehouseCatalog({
               <CsvExampleButton onDownload={example} testId="button-example-warehouses"/>
               <Btn onClick={()=>setModal(true)}><Plus/> Nuevo almacén</Btn>
               <Btn variant="outline" disabled={punoRegularizing} onClick={()=>void regularizePunoWithoutCanje()} testId="button-regularize-juliaca-puno">{punoRegularizing?"Procesando...":"Quitar canjes Juliaca y Puno"}</Btn>
+              <Btn variant="outline" onClick={()=>{setBateaFixResult(null);setBateaFixOpen(true);void runBateaFix(false);}} testId="button-fix-nueva-sin-batea">Nueva sin Batea → Antigua</Btn>
             </>
           )}
         </div>
       </div>
+      {bateaFixOpen && (
+        <Modal
+          title="Versión Nueva sin Batea → versión Antigua"
+          detail="Ventas registradas con Batea que nunca se descontó del Almacén. Se pasan a su versión Antigua según las planchas vendidas."
+          close={() => setBateaFixOpen(false)}
+          className="modal-wide"
+        >
+          <div className="dyn-checks" data-testid="batea-fix-programs">
+            {([["EXCEPCIONAL_BATEAS","Tradicional nueva → antigua"],["SOLO_AVENA","Solo Avena nueva → antigua"],["EXCEPCIONAL","Excepcional nueva → antigua"]] as const).map(([id,label])=>(
+              <label key={id}>
+                <input
+                  type="checkbox"
+                  checked={bateaFixPrograms.includes(id)}
+                  onChange={(event)=>{setBateaFixResult(null);setBateaFixPrograms((current)=>event.target.checked?[...current,id]:current.filter((entry)=>entry!==id));}}
+                />
+                {label}
+              </label>
+            ))}
+            <Btn variant="outline" disabled={bateaFixLoading||!bateaFixPrograms.length} onClick={()=>void runBateaFix(false)} testId="button-batea-fix-preview">
+              <RefreshCw /> Ver ventas
+            </Btn>
+          </div>
+          {bateaFixLoading && <p className="form-hint">Buscando ventas…</p>}
+          {bateaFixResult && (
+            <>
+              <div className={`notice ${bateaFixResult.apply ? "notice-ok" : ""}`} data-testid="batea-fix-summary">
+                <strong>
+                  {bateaFixResult.apply
+                    ? `${bateaFixResult.corrected} venta(s) corregidas${bateaFixResult.skipped ? ` · ${bateaFixResult.skipped} omitida(s)` : ""}`
+                    : bateaFixResult.found
+                      ? `${bateaFixResult.found} venta(s) por corregir`
+                      : "No hay ventas por corregir"}
+                </strong>
+                {!bateaFixResult.apply && bateaFixResult.found > 0 && (
+                  <p>Revisa el cambio de cada venta. Al aplicar, se devuelve al Almacén lo que descontaron y se descuenta el canje de la versión Antigua (si falta stock, esa venta se omite).</p>
+                )}
+              </div>
+              {bateaFixResult.sales.length > 0 && (
+                <div className="table-scroll">
+                  <table className="data-table" data-testid="batea-fix-table">
+                    <thead>
+                      <tr><th>Venta</th><th>Fecha</th><th>Mercado</th><th>Planchas</th><th>Antes</th><th>Ahora</th><th>Estado</th></tr>
+                    </thead>
+                    <tbody>
+                      {bateaFixResult.sales.map((row) => (
+                        <tr key={String(row.id)}>
+                          <td><small>{String(row.id)}</small></td>
+                          <td>{row.date ? new Date(String(row.date)).toLocaleString("es-PE", { dateStyle: "short", timeStyle: "short" }) : ""}</td>
+                          <td>{String(row.market || "")}</td>
+                          <td>{String(row.planchas ?? "")}</td>
+                          <td>{String(row.from)}: {String(row.before)}</td>
+                          <td><strong>{String(row.to)}: {String(row.after)}</strong></td>
+                          <td>{row.status === "OMITIDA" ? <span title={String(row.detail || "")}>Omitida · {String(row.detail || "")}</span> : row.status === "CORREGIDA" ? "Corregida" : "Por corregir"}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+              <div className="modal-actions">
+                <Btn variant="outline" onClick={() => setBateaFixOpen(false)}>Cerrar</Btn>
+                {!bateaFixResult.apply && bateaFixResult.found > 0 && (
+                  <Btn disabled={bateaFixLoading || readOnly} onClick={() => void runBateaFix(true)} testId="button-batea-fix-apply">
+                    <Check /> Pasar {bateaFixResult.found} venta(s) a la versión Antigua
+                  </Btn>
+                )}
+              </div>
+            </>
+          )}
+        </Modal>
+      )}
       <div className="panel-body">
         {visibleWarehouses.length ? (
           <>
@@ -14279,6 +14376,16 @@ function PromoterApp({
   const missingRedemption = requiredRedemptionEntries(redemptionsToConsume).find(
     ([itemId, quantity]) => stockForCanje[itemId] < quantity,
   );
+  // Versión Nueva sin Batea en el almacén: pasa sola a su versión Antigua (ej. Tradicional nueva → antigua).
+  const bateaFallbackId =
+    !saleWithoutCanje && missingRedemption?.[0] === "BATEA" ? programById(effectiveCanjeProgram)?.fallbackId || null : null;
+  const [bateaFallbackNotice, setBateaFallbackNotice] = useState<{ from: string; to: string } | null>(null);
+  useEffect(() => {
+    if (!bateaFallbackId) return;
+    setBateaFallbackNotice({ from: effectiveCanjeProgram, to: bateaFallbackId });
+    setCanjeProgram(bateaFallbackId);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [bateaFallbackId]);
   const exceptionNeedsComment = false;
   const exchangeEvidenceRequired = Boolean(
     bonus || (mode === "PLANCHAS" && !saleWithoutCanje),
@@ -15448,6 +15555,15 @@ function PromoterApp({
           <div className="notice" data-testid="notice-unit-no-canje">
             <strong>{UNIT_NO_CANJE_TITLE}</strong>
             <p>{UNIT_NO_CANJE_DETAIL}</p>
+          </div>
+        )}
+        {bateaFallbackNotice && effectiveCanjeProgram === bateaFallbackNotice.to && (
+          <div className="notice" data-testid="notice-sin-batea-antigua">
+            <strong>Sin Batea en el almacén: se usa {programFullLabel(bateaFallbackNotice.to)}</strong>
+            <p>
+              {programFullLabel(bateaFallbackNotice.from)} lleva Batea y el almacén del mercado no tiene. El canje se calculó con la versión
+              Antigua.
+            </p>
           </div>
         )}
         {minimumNotice && (
