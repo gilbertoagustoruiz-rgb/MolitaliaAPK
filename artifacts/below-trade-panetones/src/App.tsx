@@ -5653,8 +5653,10 @@ function SaleEditModal({
   const zoneEditWithoutCanje =
     editZone === "JULIACA" ||
     editZone === "PUNO" || (editZone !== null && originalCount === 0 && !sale.bonus);
-  // "Venta sin canjes": la venta se registró solo con el Panetón y sigue sin canje al editarla.
-  const editSinCanje = sale.canjeProgram === "SIN_CANJE" && originalCount === 0 && !sale.bonus;
+  // Dinámica de canje de la venta: se puede cambiar al editar (incluida "Venta sin canjes").
+  const [editProgram, setEditProgram] = useState<CanjeProgram>(() => normalizeCanjeProgram(sale.canjeProgram));
+  const programChanged = editProgram !== normalizeCanjeProgram(sale.canjeProgram);
+  const editSinCanje = editProgram === NO_CANJE_PROGRAM_ID;
   const punoWithoutCanje = zoneEditWithoutCanje || editSinCanje;
   const editZoneTitle = noCanjeZoneTitle(editZone, editClient?.name);
   // Minis vendidos por unidad: no se les puede agregar canje
@@ -5767,7 +5769,6 @@ function SaleEditModal({
     saleMiniEligibleUnits === 24;
   const saleMiniPlanchas =
     sale.mode === "PLANCHAS" && saleMiniOnly && (Number(sale.planchas) || 0) >= 1;
-  const editProgram = normalizeCanjeProgram(sale.canjeProgram);
   // Ventas por unidad cuyo canje se calcula solo (Excepcional, zonas, dinámicas nuevas);
   // en Tradicional / Solo Avena por unidad se elige el canje de la lista.
   const editExceptional = !["TRADICIONAL", "EXCEPCIONAL_BATEAS", "SOLO_AVENA", "SOLO_AVENA_ANTIGUA"].includes(editProgram);
@@ -5807,6 +5808,8 @@ function SaleEditModal({
     sale.mode === "PLANCHAS" || editExceptional
       ? canjeRequirementsLabel(effectiveRequirements) || undefined
       : selectedCanje?.label;
+  // Mientras no se toque el canje se muestra lo que la venta registró (no el recálculo).
+  const shownRequirements: Partial<RedemptionStock> = canjeEdited ? effectiveRequirements : originalRequirements;
   const canjeQuantitiesChanged = redemptionItems.some(
     (item) =>
       Math.max(0, Math.floor(Number(originalRequirements[item.id]) || 0)) !==
@@ -5831,7 +5834,7 @@ function SaleEditModal({
               ...result,
               [item.id]: Math.max(
                 0,
-                Math.floor(Number(calculatedRequirements[item.id]) || 0),
+                Math.floor(Number(shownRequirements[item.id]) || 0),
               ),
             }),
             {} as RedemptionStock,
@@ -5861,6 +5864,7 @@ function SaleEditModal({
       const saved = await onSave(
         {
           ...sale,
+          canjeProgram: editProgram,
           canjeEdited,
           redemptionRuleId: canjeEdited ? undefined : sale.redemptionRuleId,
           redemptionRuleCode: canjeEdited ? undefined : sale.redemptionRuleCode,
@@ -5937,7 +5941,41 @@ function SaleEditModal({
       {!zoneEditWithoutCanje && editSinCanje && (
         <div className="notice" data-testid="notice-edit-venta-sin-canjes">
           <strong>Venta sin canjes</strong>
-          <p>Esta venta se registró solo con el Panetón; no lleva canje.</p>
+          <p>
+            {programChanged
+              ? "Al guardar se quita el canje de esta venta y lo entregado vuelve al Almacén."
+              : "Esta venta se registró solo con el Panetón; no lleva canje."}
+          </p>
+        </div>
+      )}
+      {!zoneEditWithoutCanje && !weightWithoutCanje && (
+        <div className="form-grid">
+          <SelectField
+            label="Dinámica de canje"
+            value={editProgram}
+            onChange={(value) => {
+              const next = normalizeCanjeProgram(value);
+              setEditProgram(next);
+              setManualCanje(null);
+              // Volver a la dinámica original sin tocar cantidades = conservar el canje registrado.
+              setCanjeEdited(next !== normalizeCanjeProgram(sale.canjeProgram));
+              if (!programConfigOf(next).accessories.options.includes(planchaAccessory as "MANDIL" | "BATEA"))
+                setPlanchaAccessory("NINGUNO");
+            }}
+            items={sortedPrograms(canjePrograms())
+              .filter(
+                (program) =>
+                  program.id === normalizeCanjeProgram(sale.canjeProgram) ||
+                  (program.status === "ACTIVO" && programAllowedInLocation(program, saleWarehouse, saleMarket)),
+              )
+              .map((program) => ({
+                value: program.id,
+                label:
+                  canjePrograms().filter((entry) => entry.groupId === program.groupId).length > 1
+                    ? `${program.groupName} · ${program.versionName}`
+                    : program.name,
+              }))}
+          />
         </div>
       )}
       {!punoWithoutCanje && weightWithoutCanje && (
@@ -6047,15 +6085,17 @@ function SaleEditModal({
                 </select>
               </Field>
             )}
-            <Field label="Canje recalculado" className="full-field">
-              <div className="stock-callout">
+            <Field label={canjeEdited ? "Canje nuevo" : "Canje registrado en la venta"} className="full-field">
+              <div className="stock-callout" data-testid="edit-canje-callout">
                 <Gift />
                 <div>
-                  <strong>{editedBonus || "Sin canje"}</strong>
+                  <strong>{(canjeEdited ? editedBonus : sale.bonus) || "Sin canje"}</strong>
                   <small>
-                    {manualCanje
-                      ? "Corrección manual activa. Estas cantidades reemplazarán el canje anterior al guardar."
-                      : "Cálculo automático según la dinámica. Puedes corregir las cantidades realmente entregadas."}
+                    {!canjeEdited
+                      ? `Es lo que se entregó y descontó del Almacén. Con la dinámica actual correspondería: ${editedBonus || "sin canje"}. Para cambiarlo, elige otra dinámica o corrige las cantidades.`
+                      : manualCanje
+                        ? "Corrección manual activa. Estas cantidades reemplazarán el canje anterior al guardar."
+                        : `Calculado con ${programLabel(editProgram)}. Reemplazará el canje anterior al guardar (se devuelve lo anterior al Almacén y se descuenta lo nuevo).`}
                   </small>
                 </div>
               </div>
@@ -6064,7 +6104,7 @@ function SaleEditModal({
                   .filter((item) =>
                     editZoneProgram
                       ? programConfigItemIds(programConfigOf(editZoneProgram)).includes(item.id) ||
-                        (Number(effectiveRequirements[item.id]) || 0) > 0
+                        (Number(shownRequirements[item.id]) || 0) > 0
                       : true,
                   )
                   .map((item) => (
@@ -6076,7 +6116,7 @@ function SaleEditModal({
                       value={String(
                         Math.max(
                           0,
-                          Number(effectiveRequirements[item.id]) || 0,
+                          Number(shownRequirements[item.id]) || 0,
                         ),
                       )}
                       onChange={(value) => updateManualCanje(item.id, value)}

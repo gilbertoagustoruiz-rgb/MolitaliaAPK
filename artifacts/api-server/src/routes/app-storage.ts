@@ -6361,9 +6361,13 @@ router.put("/app-storage/admin/sales/:id", async (req, res): Promise<void> => {
     );
     // Juliaca y Puno: siempre sin canje, también al editar ventas anteriores.
     const currentSaleData = isRecord(currentSale.data) ? currentSale.data : {};
-    // "Venta sin canjes": se registró solo con el Panetón y sigue sin canje al editarla.
-    const ventaSinCanjesEdit =
-      canjeProgramOf(currentSaleData) === NO_CANJE_PROGRAM_ID && !hasRedemptionConsumption(currentSaleData);
+    // Dinámica de la venta: se puede cambiar al editar (si no llega, se conserva la registrada).
+    const currentProgram = canjeProgramOf(currentSaleData);
+    const targetProgram = value(input, "canjeProgram") ? canjeProgramOf(input) : currentProgram;
+    input.canjeProgram = targetProgram;
+    const programChanged = targetProgram !== currentProgram;
+    // "Venta sin canjes": solo la venta del Panetón (al elegirla se quita el canje y vuelve al Almacén).
+    const ventaSinCanjesEdit = targetProgram === NO_CANJE_PROGRAM_ID;
     const punoWithoutCanje =
       currentZone === "JULIACA" ||
       currentZone === "PUNO" ||
@@ -6375,7 +6379,7 @@ router.put("/app-storage/admin/sales/:id", async (req, res): Promise<void> => {
     );
     const canjeEdited = input.canjeEdited === true;
     delete input.canjeEdited;
-    if (!punoWithoutCanje && canjeProgramOf(input) !== canjeProgramOf(currentSaleData)) {
+    if (!punoWithoutCanje && programChanged) {
       try {
         await assertCanjeProgramAllowed(client as unknown as QueryClient, input, currentMarketData, { checkDate: false });
       } catch (error) {
@@ -6404,7 +6408,7 @@ router.put("/app-storage/admin/sales/:id", async (req, res): Promise<void> => {
       !punoWithoutCanje &&
       !hasRedemptionConsumption(currentSale.data) &&
       hasRedemptionConsumption(input)
-        ? ((await assertCanjeProgramAllowed(client as unknown as QueryClient, currentSaleData, currentMarketData, { checkDate: false }).catch(() => null))
+        ? ((await assertCanjeProgramAllowed(client as unknown as QueryClient, { ...currentSaleData, canjeProgram: targetProgram }, currentMarketData, { checkDate: false }).catch(() => null))
             ? ("TACNA_MENOS_4" as const)
             : null) ||
           (await productCanjeExclusion(client as unknown as QueryClient, currentSale.data))
@@ -6478,10 +6482,9 @@ router.put("/app-storage/admin/sales/:id", async (req, res): Promise<void> => {
       canjeQuantitiesChanged || canjePresenceChanged;
     const canjeChanged =
       punoWithoutCanje ||
+      programChanged ||
       (hasCanjeEditedFlag ? canjeEdited : inferredCanjeChanged);
-    const shouldUpdateCanjeFields =
-      punoWithoutCanje ||
-      (hasCanjeEditedFlag ? canjeEdited : inferredCanjeChanged);
+    const shouldUpdateCanjeFields = canjeChanged;
 
     if (canjeChanged) {
       await restoreWarehouseStockMovements(
@@ -6504,6 +6507,9 @@ router.put("/app-storage/admin/sales/:id", async (req, res): Promise<void> => {
     const sale = {
       ...currentSale.data,
       id,
+      canjeProgram: targetProgram,
+      ...(ventaSinCanjesEdit && !currentZone ? { noCanjeReason: "VENTA_SIN_CANJES" } : {}),
+      ...(!punoWithoutCanje && programChanged ? { noCanjeReason: undefined } : {}),
       clientId: value(input, "clientId"),
       amountSoles,
       date: saleDate.toISOString(),
