@@ -14265,8 +14265,10 @@ function PromoterApp({
               0,
               Math.floor(Number(requiredRedemptions[item.id]) || 0),
             );
+            // Solo el accesorio elegido (Mandil / Batea de la Tradicional antigua desde 10 planchas) se entrega
+            // según stock. La Batea de las versiones Nuevas es parte del canje: si falta stock, no se puede guardar.
             const quantity =
-              item.id === "MANDIL" || item.id === "BATEA"
+              (item.id === "MANDIL" || item.id === "BATEA") && effectivePlanchaAccessory === item.id
                 ? Math.min(theoretical, stockForCanje[item.id])
                 : theoretical;
             return { ...result, [item.id]: quantity };
@@ -14621,7 +14623,10 @@ function PromoterApp({
             appliedFactor: saleRuleMatch.appliedFactor,
           }
         : undefined,
-      bonus,
+      bonus:
+        mode === "PLANCHAS" && requiredRedemptionEntries(redemptionsToConsume).length
+          ? canjeRequirementsLabel(redemptionsToConsume)
+          : bonus,
       canjeProgram: effectiveCanjeProgram,
       redemptionCount: mode === "PLANCHAS" ? 1 : canjeCount,
       redemptionItems: hasCanje ? redemptionsToConsume : undefined,
