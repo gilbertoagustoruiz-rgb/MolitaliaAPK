@@ -2065,7 +2065,9 @@ async function validateSubmittedRedemptionRule(
       0,
       Math.floor(Number(requestedItems[itemId]) || 0),
     );
-    const optionalAccessory = itemId === "MANDIL" || itemId === "BATEA";
+    // Mandil / Batea solo son opcionales cuando son el accesorio elegido de la escala (Tradicional antigua
+    // "+ Mandil" / "+ Batea" desde 10 planchas). En las versiones Nuevas la Batea es parte del canje: obligatoria.
+    const optionalAccessory = (itemId === "MANDIL" || itemId === "BATEA") && value(rule, "accessory") === itemId;
     const validQuantity = optionalAccessory
       ? requested >= 0 && requested <= expected
       : requested === expected;
