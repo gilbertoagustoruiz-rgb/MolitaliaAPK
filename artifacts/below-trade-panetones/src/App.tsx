@@ -1,6 +1,33 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import {
+  DEFAULT_CANJE_ITEMS,
+  DEFAULT_CANJE_PROGRAMS,
+  DEFAULT_PROGRAM_CONFIGS,
+  DEFAULT_PROGRAM_ID,
+  EMPTY_PROGRAM_CONFIG,
+  NO_CANJE_PROGRAM_ID,
+  canjeCode,
+  compareProgramRules,
+  computeCanjeFromConfig,
+  describeItems,
+  generateProgramRules,
+  programConfigErrors,
+  ruleProgramId,
+  normalizeProgramConfig,
+  normalizeProgramDef,
+  programAllowedInLocation,
+  programAvailability,
+  programConfigItemIds,
+  resolveEffectiveProgram,
+  sortedPrograms,
+  type CanjeItemDef,
+  type CanjeProgramDef,
+  type CanjeRuleRow,
+  type LocationLike,
+  type ProgramConfig,
+} from "@workspace/canje";
+import {
   AlertTriangle,
   Camera,
   Check,
@@ -162,29 +189,6 @@ function unitProductAllowsCanje(sku?: string, label?: string) {
 const UNIT_NO_CANJE_TITLE = "Mini por unidad: venta sin canje";
 const UNIT_NO_CANJE_DETAIL =
   "En ventas por unidad, Todinnito 85 g, Mini Costa Minions 80 g y Mini Costa Jurassic 80 g no llevan canje.";
-// Tacna (departamento, provincia o distrito, o "TACNA" en el nombre del mercado):
-// las dinámicas con Bateas (versiones Nueva) solo desde 4 planchas. Las Antiguas (sin Bateas)
-// tienen canje desde 1 plancha y en unidades. Debe coincidir con tacnaCanjeExclusion del servidor.
-const TACNA_MIN_CANJE_PLANCHAS = 4;
-function isTacnaLocation(market?: Pick<Market, "name" | "department" | "province" | "district"> | null) {
-  if (!market) return false;
-  return (
-    normalizeLocationValue(market.department) === "TACNA" ||
-    normalizeLocationValue(market.province) === "TACNA" ||
-    normalizeLocationValue(market.district) === "TACNA" ||
-    normalizeLocationValue(market.name).includes("TACNA")
-  );
-}
-function tacnaBateasBlocked(
-  market: Pick<Market, "name" | "department" | "province" | "district"> | null | undefined,
-  mode: string | undefined,
-  planchas: number | undefined,
-) {
-  return isTacnaLocation(market) && (mode === "UNIDADES" || (Number(planchas) || 0) < TACNA_MIN_CANJE_PLANCHAS);
-}
-const TACNA_NO_CANJE_TITLE = "Tacna: con Bateas solo desde 4 planchas";
-const TACNA_NO_CANJE_DETAIL =
-  "En Tacna, para unidades y de 1 a 3 planchas se usa la versión Antigua (sin Bateas). La versión Nueva (con Bateas) se activa desde 4 planchas.";
 function isNoCanjeMarket(market?: Pick<Market, "name" | "province" | "district"> | null) {
   return Boolean(market) && isNoCanjeLocation(market!);
 }
@@ -262,39 +266,101 @@ type ProductPrice = {
   status?: Status;
   updatedAt: string;
 };
-type CanjeProgram =
-  | "TRADICIONAL"
-  | "EXCEPCIONAL"
-  | "SOLO_AVENA"
-  | "EXCEPCIONAL_BATEAS"
-  | "SOLO_AVENA_ANTIGUA"
-  | "EXCEPCIONAL_ANTIGUA"
-  | "LECHE_CUSCO"
-  | "CANJE_HUARAZ"
-  | "SIN_CANJE";
-const CANJE_PROGRAM_LABEL: Record<CanjeProgram, string> = {
-  TRADICIONAL: "Tradicional",
-  EXCEPCIONAL: "Excepcional",
-  SOLO_AVENA: "Solo Avena",
-  EXCEPCIONAL_BATEAS: "Tradicional nueva",
-  SOLO_AVENA_ANTIGUA: "Solo Avena antigua",
-  EXCEPCIONAL_ANTIGUA: "Excepcional antigua",
-  LECHE_CUSCO: "Canje Leche (Cusco)",
-  CANJE_HUARAZ: "Canje Huaraz",
-  SIN_CANJE: "Venta sin canjes",
+// Dinámicas de canje: vienen del módulo Dinámicas (servidor) y se guardan para usar sin conexión.
+type CanjeProgram = string;
+type CanjeCatalog = { programs: CanjeProgramDef[]; items: CanjeItemDef[]; configs: Record<string, ProgramConfig> };
+const CANJE_CATALOG_STORAGE_KEY = "bt-canje-catalog-v1";
+let canjeCatalog: CanjeCatalog = {
+  programs: DEFAULT_CANJE_PROGRAMS,
+  items: DEFAULT_CANJE_ITEMS,
+  configs: DEFAULT_PROGRAM_CONFIGS,
 };
-function normalizeCanjeProgram(raw: unknown): CanjeProgram {
-  return raw === "EXCEPCIONAL" ||
-    raw === "LECHE_CUSCO" ||
-    raw === "CANJE_HUARAZ" ||
-    raw === "SIN_CANJE" ||
-    raw === "SOLO_AVENA" ||
-    raw === "EXCEPCIONAL_BATEAS" ||
-    raw === "SOLO_AVENA_ANTIGUA" ||
-    raw === "EXCEPCIONAL_ANTIGUA"
-    ? raw
-    : "TRADICIONAL";
+let canjeCatalogVersion = 0;
+let canjeCatalogFetchedAt = 0;
+const canjeCatalogListeners = new Set<(version: number) => void>();
+function programById(id: string | undefined | null): CanjeProgramDef | null {
+  return canjeCatalog.programs.find((program) => program.id === id) || null;
 }
+function programLabel(id: string | undefined | null): string {
+  return programById(id)?.name || String(id || "Tradicional");
+}
+function programConfigOf(id: string | undefined | null): ProgramConfig {
+  return (id && canjeCatalog.configs[id]) || EMPTY_PROGRAM_CONFIG;
+}
+function canjePrograms(): CanjeProgramDef[] {
+  return canjeCatalog.programs;
+}
+function normalizeCanjeProgram(raw: unknown): CanjeProgram {
+  return canjeCode(raw) || DEFAULT_PROGRAM_ID;
+}
+function applyCanjeCatalog(raw: unknown, persist = false) {
+  const source = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+  const programs = (Array.isArray(source.programs) ? source.programs : [])
+    .map((program) => normalizeProgramDef(program, DEFAULT_CANJE_PROGRAMS.find((entry) => entry.id === (program as { id?: string })?.id)))
+    .filter((program): program is CanjeProgramDef => Boolean(program));
+  const items = (Array.isArray(source.items) ? source.items : [])
+    .map((item) => {
+      const record = (item && typeof item === "object" ? item : {}) as Record<string, unknown>;
+      const id = canjeCode(record.id);
+      return { id, name: String(record.name || id), status: record.status === "INACTIVO" ? "INACTIVO" : "ACTIVO", order: Number(record.order) || 100 } as CanjeItemDef;
+    })
+    .filter((item) => item.id);
+  const configsSource = (source.configs && typeof source.configs === "object" ? source.configs : {}) as Record<string, unknown>;
+  if (!programs.length || !items.length) return;
+  canjeCatalog = {
+    programs: sortedPrograms(programs),
+    items: [...items].sort((a, b) => a.order - b.order || a.name.localeCompare(b.name)),
+    configs: Object.fromEntries(programs.map((program) => [program.id, normalizeProgramConfig(configsSource[program.id])])),
+  };
+  // Mismo arreglo: lo usa toda la app (formularios de stock, canjes, reportes).
+  redemptionItems.splice(0, redemptionItems.length, ...canjeCatalog.items.map((item) => ({ id: item.id, label: item.name })));
+  canjeCatalogVersion += 1;
+  if (persist) {
+    try {
+      localStorage.setItem(CANJE_CATALOG_STORAGE_KEY, JSON.stringify(source));
+    } catch {
+      /* sin espacio o modo privado: se usa el catálogo en memoria */
+    }
+  }
+  for (const listener of canjeCatalogListeners) listener(canjeCatalogVersion);
+}
+async function reloadCanjeCatalog() {
+  const response = await fetch("/api/app-storage/canje-catalog");
+  const payload = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error((payload as { message?: string }).message || "No se pudieron leer las dinámicas.");
+  canjeCatalogFetchedAt = Date.now();
+  applyCanjeCatalog(payload, true);
+  return canjeCatalog;
+}
+/** Vuelve a pintar cuando cambia el catálogo de dinámicas. */
+function useCanjeCatalog() {
+  const [version, setVersion] = useState(canjeCatalogVersion);
+  useEffect(() => {
+    canjeCatalogListeners.add(setVersion);
+    if (Date.now() - canjeCatalogFetchedAt > 5 * 60_000) void reloadCanjeCatalog().catch(() => undefined);
+    return () => {
+      canjeCatalogListeners.delete(setVersion);
+    };
+  }, []);
+  return version;
+}
+/** Grupos del selector (Tradicional, Solo Avena…): versiones activas que se pueden usar en este lugar y fecha. */
+function canjeProgramGroups(context: { date: Date; warehouse?: LocationLike; market?: LocationLike }) {
+  const groups = new Map<string, { id: string; name: string; programs: CanjeProgramDef[]; available: CanjeProgramDef[] }>();
+  for (const program of sortedPrograms(canjePrograms())) {
+    if (program.status !== "ACTIVO" || !programAllowedInLocation(program, context.warehouse, context.market)) continue;
+    const group = groups.get(program.groupId) || { id: program.groupId, name: program.groupName, programs: [], available: [] };
+    group.programs.push(program);
+    const availability = programAvailability(program, { ...context, mode: "PLANCHAS", planchas: 999 });
+    if (program.noCanje || availability.ok) group.available.push(program);
+    groups.set(program.groupId, group);
+  }
+  return [...groups.values()].filter((group) => group.available.length);
+}
+function canjeGroupTestKey(groupId: string) {
+  return groupId.toLowerCase().replace(/_/g, "-");
+}
+
 type Sale = {
   id: string;
   /** Escala elegida en almacenes con canje Excepcional (solo Spaghetti). */
@@ -486,188 +552,23 @@ function canonicalMiniSku(sku: string, label = "") {
 function redemptionRuleProgram(rule: Pick<RedemptionRule, "program">): CanjeProgram {
   return normalizeCanjeProgram(rule.program);
 }
-// Bloques de planchas, igual que la escala Tradicional: 2-3 = 2 × bloque de 1,
-// 5-7 = bloque de 4 + bloque de 1, 8-9 = 2 × bloque de 4, 11-13 = bloque de 10 + bloque de 1,
-// 14-19 = bloque de 10 + bloque de 4, 20-79 = 2 × bloque de 10, 80 = bloque de 80,
-// 81 o más = bloque de 80 + bloque de 10. El multiplicador (x2-x4) se aplica aparte, sobre todo el canje.
-function canjePlanchaBlocks(planchas: number): number[] {
-  if (planchas >= 81) return [80, 10];
-  if (planchas >= 80) return [80];
-  if (planchas >= 20) return [10, 10];
-  if (planchas >= 14) return [10, 4];
-  if (planchas >= 11) return [10, 1];
-  if (planchas >= 10) return [10];
-  if (planchas >= 8) return [4, 4];
-  if (planchas >= 5) return [4, 1];
-  if (planchas >= 4) return [4];
-  if (planchas >= 2) return [1, 1];
-  return planchas >= 1 ? [1] : [];
-}
-// Excepcional Spaghetti oficial: bloque 1 = 1 Batea · 4 = 6 Spaghetti + 1 Batea · 10 = 13 Spaghetti + 3 Bateas
-// · 80 = 147 Spaghetti + 6 Bateas. Unidades y minis siguen dando solo Spaghetti.
-const EXCEPTIONAL_BLOCK_SPAGHETTI: Record<number, number> = { 1: 0, 4: 6, 10: 13, 80: 147 };
-const EXCEPTIONAL_BLOCK_BATEA: Record<number, number> = { 1: 1, 4: 1, 10: 3, 80: 6 };
-// Solo Avena oficial (Avena Clásica + Bateas): bloque 1 = 1 Batea · 4 = 18 Avena + 1 Batea
-// · 10 = 42 Avena + 3 Bateas · 80 = 394 Avena + 6 Bateas. Las Bateas vienen en la dinámica (sin opción aparte).
-const SOLO_AVENA_BLOCK: Record<number, { AVENA: number; BATEA: number }> = {
-  1: { AVENA: 0, BATEA: 1 },
-  4: { AVENA: 18, BATEA: 1 },
-  10: { AVENA: 42, BATEA: 3 },
-  80: { AVENA: 394, BATEA: 6 },
-};
-// Tradicional NUEVA (desde el 25/11/2026; id interno EXCEPCIONAL_BATEAS). Al elegir Tradicional, el promotor
-// escoge Nueva o Antigua; las ventas con fecha anterior al 25/11 solo pueden usar la Antigua.
-const TRADICIONAL_NUEVA_DESDE = new Date("2026-11-25T00:00:00-05:00");
-// Cada tipo de canje tiene versión Nueva (desde 25/11) y Antigua.
-type CanjeGroup = "TRADICIONAL" | "SOLO_AVENA" | "EXCEPCIONAL" | "LECHE_CUSCO" | "CANJE_HUARAZ" | "SIN_CANJE";
-const CANJE_GROUP_OF: Record<CanjeProgram, CanjeGroup> = {
-  TRADICIONAL: "TRADICIONAL",
-  EXCEPCIONAL_BATEAS: "TRADICIONAL",
-  SOLO_AVENA: "SOLO_AVENA",
-  SOLO_AVENA_ANTIGUA: "SOLO_AVENA",
-  EXCEPCIONAL: "EXCEPCIONAL",
-  EXCEPCIONAL_ANTIGUA: "EXCEPCIONAL",
-  LECHE_CUSCO: "LECHE_CUSCO",
-  CANJE_HUARAZ: "CANJE_HUARAZ",
-  SIN_CANJE: "SIN_CANJE",
-};
-const CANJE_GROUP_VERSIONS: Record<CanjeGroup, { nueva: CanjeProgram; antigua: CanjeProgram; nuevaDetail: string; antiguaDetail: string }> = {
-  TRADICIONAL: { nueva: "EXCEPCIONAL_BATEAS", antigua: "TRADICIONAL", nuevaDetail: "Batea + Avena y Spaghetti", antiguaDetail: "Avena + Spaghetti (Mandil / Batea desde 10)" },
-  SOLO_AVENA: { nueva: "SOLO_AVENA", antigua: "SOLO_AVENA_ANTIGUA", nuevaDetail: "Avena Clásica + Bateas", antiguaDetail: "Solo Avena Clásica" },
-  EXCEPCIONAL: { nueva: "EXCEPCIONAL", antigua: "EXCEPCIONAL_ANTIGUA", nuevaDetail: "Spaghetti + Bateas", antiguaDetail: "Solo Spaghetti" },
-  // Venta sin canjes: solo se registra la venta del Panetón (sin combos ni descuento de canjes del almacén).
-  SIN_CANJE: { nueva: "SIN_CANJE", antigua: "SIN_CANJE", nuevaDetail: "Solo la venta del Panetón", antiguaDetail: "Solo la venta del Panetón" },
-  // Mecánicas de zona (sin versión antigua): solo en el almacén de Cusco / Huaraz y sus mercados.
-  LECHE_CUSCO: { nueva: "LECHE_CUSCO", antigua: "LECHE_CUSCO", nuevaDetail: "Botellas de leche (desde 4 planchas)", antiguaDetail: "Botellas de leche (desde 4 planchas)" },
-  CANJE_HUARAZ: { nueva: "CANJE_HUARAZ", antigua: "CANJE_HUARAZ", nuevaDetail: "Todinnito, Gorro, Polo y Chaleco", antiguaDetail: "Todinnito, Gorro, Polo y Chaleco" },
-};
-// Respaldo sin Tabla Canjes cargada (debe coincidir con las escalas RR-LEC-* y RR-HZ-* del servidor).
-const LECHE_BLOCK: Record<number, number> = { 1: 0, 4: 5, 10: 14, 80: 40 };
-const HUARAZ_BLOCK: Record<number, Partial<RedemptionStock>> = {
-  1: { GORRO: 1 },
-  4: { GORRO: 1, POLO: 1 },
-  10: { CHALECO: 1, GORRO: 1, POLO: 1 },
-  80: { CHALECO: 2, GORRO: 2, POLO: 2 },
-};
-function zoneCanjeItems(
-  program: "LECHE_CUSCO" | "CANJE_HUARAZ",
-  mode: "UNIDADES" | "PLANCHAS",
-  units: number,
-  planchas: number,
-  miniOnly: boolean,
-): Partial<RedemptionStock> {
-  if (program === "LECHE_CUSCO") {
-    if (mode !== "PLANCHAS" || miniOnly) return {};
-    const leche = canjePlanchaBlocks(planchas).reduce((sum, block) => sum + (LECHE_BLOCK[block] || 0), 0);
-    return leche ? { LECHE: leche } : {};
-  }
-  if (mode === "UNIDADES") return units >= 1 && units <= 5 ? { TODINNITO_CANJE: units <= 2 ? units : 2 } : {};
-  if (miniOnly) {
-    if (planchas === 0.5 && units === 24) return { TODINNITO_CANJE: 1 };
-    return planchas >= 1 ? { TODINNITO_CANJE: 2 } : {};
-  }
-  const result: Partial<RedemptionStock> = {};
-  for (const block of canjePlanchaBlocks(planchas))
-    for (const [key, qty] of Object.entries(HUARAZ_BLOCK[block] || {}) as Array<[RedemptionItemId, number]>)
-      result[key] = (result[key] || 0) + qty;
-  return result;
-}
-const CANJE_ANTIGUA_OF = {
-  EXCEPCIONAL_BATEAS: "TRADICIONAL",
-  SOLO_AVENA: "SOLO_AVENA_ANTIGUA",
-  EXCEPCIONAL: "EXCEPCIONAL_ANTIGUA",
-} as const satisfies Partial<Record<CanjeProgram, CanjeProgram>>;
-// Escala por bloques como la Tradicional antigua.
-// Bloque 1 = 1 Batea · 4 = 9 Avena + 2 Spaghetti + 1 Batea · 10 = 24 Avena + 6 Spaghetti + 3 Bateas
-// · 80 = 144 Avena + 95 Spaghetti + 6 Bateas. Unidades y minis: igual que Tradicional.
-const EXCEPTIONAL_BATEAS_BLOCK: Record<number, { AVENA: number; SPAGHETTI: number; BATEA: number }> = {
-  1: { AVENA: 0, SPAGHETTI: 0, BATEA: 1 },
-  4: { AVENA: 9, SPAGHETTI: 2, BATEA: 1 },
-  10: { AVENA: 24, SPAGHETTI: 6, BATEA: 3 },
-  80: { AVENA: 144, SPAGHETTI: 95, BATEA: 6 },
-};
-function exceptionalBateasCanjeItems(
-  mode: "UNIDADES" | "PLANCHAS",
-  units: number,
-  planchas: number,
-  miniOnly: boolean,
-): Partial<RedemptionStock> {
-  if (mode === "UNIDADES")
-    return units >= 1 && units <= 5 ? { AVENA: units <= 2 ? units : 2 } : {};
-  if (miniOnly) {
-    if (planchas === 0.5 && units === 24) return { AVENA: 2 };
-    return planchas >= 1 ? { AVENA: MINI_PLANCHA_AVENAS } : {};
-  }
-  const result: Partial<RedemptionStock> = {};
-  for (const block of canjePlanchaBlocks(planchas)) {
-    const def = EXCEPTIONAL_BATEAS_BLOCK[block];
-    for (const [key, qty] of Object.entries(def) as Array<[keyof RedemptionStock, number]>)
-      if (qty) result[key] = (result[key] || 0) + qty;
-  }
-  return result;
-}
-
-// Canje SOLO AVENA (todos los almacenes). Debe coincidir con soloAvenaCanjeItems del servidor.
-// Unidades: igual que Tradicional. Minis: ½ plancha = 2, 1 plancha o más = 4.
-// Planchas por bloques (como la Tradicional): ver SOLO_AVENA_BLOCK.
-function soloAvenaCanjeItems(
-  mode: "UNIDADES" | "PLANCHAS",
-  units: number,
-  planchas: number,
-  miniOnly: boolean,
-  _batea?: boolean,
-  antigua = false,
-): Partial<RedemptionStock> {
-  if (mode === "UNIDADES")
-    return units >= 1 && units <= 5 ? { AVENA: units <= 2 ? units : 2 } : {};
-  if (miniOnly) {
-    if (planchas === 0.5 && units === 24) return { AVENA: 2 };
-    return planchas >= 1 ? { AVENA: MINI_PLANCHA_AVENAS } : {};
-  }
-  const result = { AVENA: 0, BATEA: 0 };
-  for (const block of canjePlanchaBlocks(planchas)) {
-    if (antigua) {
-      result.AVENA += SOLO_AVENA_ANTIGUA_BLOCK[block];
-      continue;
-    }
-    const def = SOLO_AVENA_BLOCK[block];
-    result.AVENA += def.AVENA;
-    result.BATEA += def.BATEA;
-  }
-  return Object.fromEntries(Object.entries(result).filter(([, qty]) => qty > 0)) as Partial<RedemptionStock>;
-}
 function scaleCanjeItems(items: Partial<RedemptionStock>, factor: number): Partial<RedemptionStock> {
   if (factor <= 1) return items;
   return Object.fromEntries(
     Object.entries(items).map(([key, qty]) => [key, (Number(qty) || 0) * factor]),
   ) as Partial<RedemptionStock>;
 }
-// Versiones ANTIGUAS (antes del 25/11) de Solo Avena y Excepcional, por bloques:
-// Solo Avena antigua: 1 = 6 Avena · 4 = 24 · 10 = 60 · 80 = 432. Excepcional antigua: 1 = 2 Spaghetti · 4 = 8 · 10 = 20 · 80 = 160.
-const SOLO_AVENA_ANTIGUA_BLOCK: Record<number, number> = { 1: 6, 4: 24, 10: 60, 80: 432 };
-const EXCEPTIONAL_ANTIGUA_BLOCK_SPAGHETTI: Record<number, number> = { 1: 2, 4: 8, 10: 20, 80: 160 };
-function exceptionalCanjeItems(
-  mode: "UNIDADES" | "PLANCHAS",
-  units: number,
-  planchas: number,
-  miniOnly: boolean,
-  antigua = false,
+/** Canje por los bloques de la dinámica (respaldo cuando la Tabla Canjes no está cargada). */
+function programFallbackCanje(
+  programId: CanjeProgram,
+  input: { mode: "UNIDADES" | "PLANCHAS"; units: number; planchas: number; miniOnly: boolean; accessory?: string; multiplier?: number },
 ): Partial<RedemptionStock> {
-  if (mode === "UNIDADES") return units >= 1 && units <= 5 ? { SPAGHETTI: units } : {};
-  if (miniOnly) {
-    if (planchas === 0.5 && units === 24) return { SPAGHETTI: 1 };
-    return planchas >= 1 ? { SPAGHETTI: 2 } : {};
-  }
-  const blocks = canjePlanchaBlocks(planchas);
-  const spaghetti = blocks.reduce(
-    (sum, block) => sum + (antigua ? EXCEPTIONAL_ANTIGUA_BLOCK_SPAGHETTI : EXCEPTIONAL_BLOCK_SPAGHETTI)[block],
-    0,
-  );
-  const batea = antigua ? 0 : blocks.reduce((sum, block) => sum + (EXCEPTIONAL_BLOCK_BATEA[block] || 0), 0);
-  const result: Partial<RedemptionStock> = {};
-  if (spaghetti) result.SPAGHETTI = spaghetti;
-  if (batea) result.BATEA = batea;
-  return result;
+  const items = computeCanjeFromConfig(programConfigOf(programId), input) as Partial<RedemptionStock>;
+  const factor =
+    input.mode === "PLANCHAS" && input.planchas >= 80 && !input.miniOnly && programById(programId)?.multiplier !== false
+      ? Math.max(1, Math.min(4, Number(input.multiplier) || 1))
+      : 1;
+  return scaleCanjeItems(items, factor);
 }
 const DEFAULT_PRODUCT_PRESENTATION_BY_SKU: Record<string, "CAJA" | "BOLSA" | "LATA"> = {
   "COSTA-800": "CAJA",
@@ -730,10 +631,8 @@ type SessionClosure = {
   date: string;
   status: SyncStatus;
 };
-type BaseRedemptionItemId = "AVENA" | "BATEA" | "MANDIL" | "SPAGHETTI";
-// Canjes de zona: Leche (Cusco) y Todinnito / Gorro / Polo / Chaleco (Huaraz). Solo se cargan en el almacén de su zona.
-type ZoneRedemptionItemId = "LECHE" | "TODINNITO_CANJE" | "GORRO" | "POLO" | "CHALECO";
-type RedemptionItemId = BaseRedemptionItemId | ZoneRedemptionItemId;
+// Productos de canje: vienen del módulo Dinámicas (se pueden crear nuevos).
+type RedemptionItemId = string;
 type CanjeProductId =
   | "CANJE_AVENA_2"
   | "CANJE_AVENA_1"
@@ -1004,33 +903,30 @@ const DEFAULT_CAMPAIGN_REDEMPTION_STOCK_BY_ITEM: RedemptionStock = {
 const LOW_STOCK_THRESHOLD_RATIO = 0.2;
 const MAX_DAILY_ATTENDANCE_BY_TYPE = 3;
 const DEFAULT_STOCK_SEED_KEY = "bt-inventory-defaults-v1";
-const redemptionItems: { id: RedemptionItemId; label: string }[] = [
-  { id: "AVENA", label: "Avena" },
-  { id: "BATEA", label: "Batea" },
-  { id: "MANDIL", label: "Mandil" },
-  { id: "SPAGHETTI", label: "Spaghetti" },
-  { id: "LECHE", label: "Leche" },
-  { id: "TODINNITO_CANJE", label: "Todinnito (canje)" },
-  { id: "GORRO", label: "Gorro Todinno" },
-  { id: "POLO", label: "Polo Todinno" },
-  { id: "CHALECO", label: "Chaleco Todinno" },
-];
-const BASE_REDEMPTION_ITEM_IDS: RedemptionItemId[] = ["AVENA", "BATEA", "MANDIL", "SPAGHETTI"];
-type CanjeZone = "CUSCO" | "HUARAZ";
-const ZONE_REDEMPTION_ITEM_IDS: Record<CanjeZone, RedemptionItemId[]> = {
-  CUSCO: ["LECHE"],
-  HUARAZ: ["TODINNITO_CANJE", "GORRO", "POLO", "CHALECO"],
-};
-const ZONE_CANJE_PROGRAM: Record<CanjeZone, CanjeProgram> = { CUSCO: "LECHE_CUSCO", HUARAZ: "CANJE_HUARAZ" };
-// La zona la define el almacén (y sus mercados). Debe coincidir con canjeZoneOfLocation del servidor.
-function canjeZoneOfLocation(location: { name?: string; department?: string; province?: string; district?: string } | null | undefined): CanjeZone | null {
-  if (!location) return null;
-  const fields = [location.department, location.province, location.district, location.name].map((field) => normalizeLocationValue(field));
-  if (fields.some((field) => field.includes("CUSCO"))) return "CUSCO";
-  if (fields.slice(1).some((field) => field.includes("HUARAZ"))) return "HUARAZ";
-  return null;
+const redemptionItems: { id: RedemptionItemId; label: string }[] = DEFAULT_CANJE_ITEMS.map((item) => ({ id: item.id, label: item.name }));
+// Catálogo guardado de la última conexión (para usar la app sin señal).
+try {
+  const cached = localStorage.getItem(CANJE_CATALOG_STORAGE_KEY);
+  if (cached) applyCanjeCatalog(JSON.parse(cached));
+} catch {
+  /* catálogo guardado dañado: se usa el de fábrica */
 }
-/** Campos de stock de un almacén: Panetones + canjes base + canjes de su zona (Cusco: Leche; Huaraz: Todinnito, Gorro, Polo, Chaleco). */
+/** Productos de canje que usan las dinámicas activas que se pueden elegir en este lugar (null = todas las zonas). */
+function redemptionItemIdsForLocation(location: LocationLike | null | undefined, onlyAllZones = false): Set<RedemptionItemId> {
+  const ids = new Set<RedemptionItemId>();
+  for (const program of canjePrograms()) {
+    if (program.status !== "ACTIVO" || program.noCanje) continue;
+    if (onlyAllZones ? program.zones.mode !== "ALL" : !programAllowedInLocation(program, location, null)) continue;
+    for (const id of programConfigItemIds(programConfigOf(program.id))) ids.add(id);
+  }
+  return ids;
+}
+/** Productos de canje de todas las zonas (Avena, Batea, Mandil, Spaghetti…). */
+function baseRedemptionItemIds(): RedemptionItemId[] {
+  const ids = redemptionItemIdsForLocation(null, true);
+  return redemptionItems.filter((item) => ids.has(item.id)).map((item) => item.id);
+}
+/** Campos de stock de un almacén: Panetones + productos de canje de las dinámicas que aplican ahí. */
 function warehouseStockItems(warehouse: { name?: string; department?: string; province?: string; district?: string; stock?: Partial<Record<string, number>> } | null | undefined): [keyof WarehouseStock, string][] {
   return [
     ["PANETON_900G", "Panetón 900 g"],
@@ -1038,10 +934,9 @@ function warehouseStockItems(warehouse: { name?: string; department?: string; pr
     ...redemptionItemsForWarehouse(warehouse).map((item) => [item.id, item.label] as [keyof WarehouseStock, string]),
   ];
 }
-/** Productos de canje que se muestran para un almacén: los base + los de su zona (o los que ya tengan saldo). */
+/** Productos de canje que se muestran para un almacén: los de sus dinámicas (o los que ya tengan saldo). */
 function redemptionItemsForWarehouse(warehouse: { name?: string; department?: string; province?: string; district?: string; stock?: Partial<Record<string, number>> } | null | undefined) {
-  const zone = canjeZoneOfLocation(warehouse);
-  const ids = new Set<RedemptionItemId>([...BASE_REDEMPTION_ITEM_IDS, ...(zone ? ZONE_REDEMPTION_ITEM_IDS[zone] : [])]);
+  const ids = redemptionItemIdsForLocation(warehouse || null, !warehouse);
   for (const item of redemptionItems) if ((Number(warehouse?.stock?.[item.id]) || 0) > 0) ids.add(item.id);
   return redemptionItems.filter((item) => ids.has(item.id));
 }
@@ -2643,7 +2538,7 @@ function sumRedemptionStock(stock: RedemptionStock) {
 }
 function redemptionStockText(stock: RedemptionStock) {
   return redemptionItems
-    .filter((item) => BASE_REDEMPTION_ITEM_IDS.includes(item.id) || (Number(stock[item.id]) || 0) > 0)
+    .filter((item) => baseRedemptionItemIds().includes(item.id) || (Number(stock[item.id]) || 0) > 0)
     .map((item) => `${item.label}: ${Number(stock[item.id]) || 0}`)
     .join(" · ");
 }
@@ -5811,15 +5706,20 @@ function SaleEditModal({
       : (sale.redemptionItems?.BATEA || 0) > 0
         ? "BATEA"
         : "NINGUNO");
-  const inferredBaseRequirements =
+  const inferredBaseRequirements: Partial<RedemptionStock> =
     sale.mode === "PLANCHAS"
-      ? planchaCanjeRequirements(
-          sale.planchas || 0,
-          new Date(sale.date),
-          initialAccessory,
-          1,
-        )
+      ? programFallbackCanje(normalizeCanjeProgram(sale.canjeProgram), {
+          mode: "PLANCHAS",
+          units: Number(sale.units) || 0,
+          planchas: sale.planchas || 0,
+          miniOnly: false,
+          accessory: initialAccessory,
+          multiplier: 1,
+        })
       : {};
+  // Producto de referencia para deducir el multiplicador (el primero que da la dinámica).
+  const inferredMultiplierItem =
+    Object.keys(inferredBaseRequirements).find((key) => (Number(inferredBaseRequirements[key]) || 0) > 0) || "AVENA";
   const inferredMultiplier =
     sale.mode === "PLANCHAS" && (sale.planchas || 0) >= 80
       ? Math.max(
@@ -5827,8 +5727,8 @@ function SaleEditModal({
           Math.min(
             4,
             Math.round(
-              (Number(sale.redemptionItems?.AVENA) || 0) /
-                Math.max(1, Number(inferredBaseRequirements.AVENA) || 1),
+              (Number(sale.redemptionItems?.[inferredMultiplierItem]) || 0) /
+                Math.max(1, Number(inferredBaseRequirements[inferredMultiplierItem]) || 1),
             ) || 1,
           ),
         )
@@ -5867,49 +5767,32 @@ function SaleEditModal({
     saleMiniEligibleUnits === 24;
   const saleMiniPlanchas =
     sale.mode === "PLANCHAS" && saleMiniOnly && (Number(sale.planchas) || 0) >= 1;
-  // Venta con canje Excepcional: su canje sigue la escala de solo Spaghetti.
-  const editExceptional = sale.canjeProgram === "EXCEPCIONAL" || sale.canjeProgram === "EXCEPCIONAL_ANTIGUA";
-  const editAntigua = sale.canjeProgram === "EXCEPCIONAL_ANTIGUA" || sale.canjeProgram === "SOLO_AVENA_ANTIGUA";
-  // Venta con canje Solo Avena en planchas: su canje sigue la escala Solo Avena.
-  const editSoloAvenaPlanchas =
-    (sale.canjeProgram === "SOLO_AVENA" || sale.canjeProgram === "SOLO_AVENA_ANTIGUA") && sale.mode === "PLANCHAS";
-  const editExceptionalBateasPlanchas = sale.canjeProgram === "EXCEPCIONAL_BATEAS" && sale.mode === "PLANCHAS";
+  const editProgram = normalizeCanjeProgram(sale.canjeProgram);
+  // Ventas por unidad cuyo canje se calcula solo (Excepcional, zonas, dinámicas nuevas);
+  // en Tradicional / Solo Avena por unidad se elige el canje de la lista.
+  const editExceptional = !["TRADICIONAL", "EXCEPCIONAL_BATEAS", "SOLO_AVENA", "SOLO_AVENA_ANTIGUA"].includes(editProgram);
+  const editAccessoryOptions = programConfigOf(editProgram).accessories.options;
   const selectedCanje = availableCanjes.find(
     (product) => product.id === canjeProductId,
   );
-  // Multiplicador desde 80 planchas también para Excepcional y Solo Avena.
-  const editSpecialMultiplier =
-    sale.mode === "PLANCHAS" && (sale.planchas || 0) >= 80 && !saleMiniOnly ? planchaMultiplier : 1;
-  const editZoneProgram =
-    sale.canjeProgram === "LECHE_CUSCO" || sale.canjeProgram === "CANJE_HUARAZ" ? sale.canjeProgram : null;
+  // Programas de zona (solo se ven sus productos en el formulario de corrección).
+  const editZoneProgram = programById(editProgram)?.zones.mode === "ONLY" ? editProgram : null;
+  // Tradicional por unidades: se elige el canje de la lista (Avena por unidad). El resto: por los bloques de su dinámica.
   const calculatedRequirements =
     punoWithoutCanje
       ? zeroRedemptionStock()
-      : editZoneProgram
-      ? scaleCanjeItems(zoneCanjeItems(editZoneProgram, sale.mode, Number(sale.units) || 0, Number(sale.planchas) || 0, saleMiniOnly), editSpecialMultiplier)
-      : editExceptional
-      ? scaleCanjeItems(exceptionalCanjeItems(sale.mode, Number(sale.units) || 0, Number(sale.planchas) || 0, saleMiniOnly, editAntigua), editSpecialMultiplier)
-      : editSoloAvenaPlanchas
-      ? scaleCanjeItems(soloAvenaCanjeItems(sale.mode, Number(sale.units) || 0, Number(sale.planchas) || 0, saleMiniOnly, planchaAccessory === "BATEA", editAntigua), editSpecialMultiplier)
-      : editExceptionalBateasPlanchas
-      ? scaleCanjeItems(exceptionalBateasCanjeItems(sale.mode, Number(sale.units) || 0, Number(sale.planchas) || 0, saleMiniOnly), editSpecialMultiplier)
-      : sale.mode === "PLANCHAS"
-      ? saleMiniHalfPlancha
-        ? ({ AVENA: 2 } as Partial<RedemptionStock>)
-        : saleMiniPlanchas
-          ? ({ AVENA: MINI_PLANCHA_AVENAS } as Partial<RedemptionStock>)
-        : planchaCanjeRequirements(
-            sale.planchas || 0,
-            parsedDate,
-            planchaAccessory,
-            planchaMultiplier,
-          )
-      : selectedCanje
-        ? multiplyRedemptionRequirements(
-            parseBonusItems(selectedCanje.label),
-            redemptionCount,
-          )
-        : emptyRedemptionStock();
+      : sale.mode === "UNIDADES" && !editExceptional
+        ? selectedCanje
+          ? multiplyRedemptionRequirements(parseBonusItems(selectedCanje.label), redemptionCount)
+          : emptyRedemptionStock()
+        : programFallbackCanje(editProgram, {
+            mode: sale.mode,
+            units: Number(sale.units) || 0,
+            planchas: Number(sale.planchas) || 0,
+            miniOnly: saleMiniOnly,
+            accessory: planchaAccessory,
+            multiplier: planchaMultiplier,
+          });
   const effectiveRequirements: Partial<RedemptionStock> =
     punoWithoutCanje
       ? zeroRedemptionStock()
@@ -6105,8 +5988,8 @@ function SaleEditModal({
         </Field>
         {!editWithoutCanje && sale.mode === "UNIDADES" && editExceptional ? (
           <div className="notice">
-            <strong>Canje Excepcional: {canjeRequirementsLabel(effectiveRequirements) || "sin canje"}</strong>
-            <p>Venta registrada con la escala Excepcional (solo Spaghetti).</p>
+            <strong>{programLabel(editProgram)}: {canjeRequirementsLabel(effectiveRequirements) || "sin canje"}</strong>
+            <p>Canje calculado con la dinámica de la venta.</p>
           </div>
         ) : !editWithoutCanje && sale.mode === "UNIDADES" ? (
           <SelectField
@@ -6126,7 +6009,7 @@ function SaleEditModal({
           />
         ) : !editWithoutCanje && sale.mode === "PLANCHAS" ? (
           <>
-            {(sale.planchas || 0) >= 10 && !editExceptional && !editExceptionalBateasPlanchas && !editSoloAvenaPlanchas && (
+            {(sale.planchas || 0) >= 10 && editAccessoryOptions.length > 0 && (
               <SelectField
                 label="Dinámica de canje"
                 value={planchaAccessory}
@@ -6137,18 +6020,10 @@ function SaleEditModal({
                   setCanjeEdited(true);
                   setManualCanje(null);
                 }}
-                items={
-                  editSoloAvenaPlanchas
-                    ? [
-                        { value: "NINGUNO", label: "Solo Avena" },
-                        { value: "BATEA", label: "Avena + Batea" },
-                      ]
-                    : [
-                        { value: "NINGUNO", label: "Sin Mandil / Batea" },
-                        { value: "MANDIL", label: "Con Mandil" },
-                        { value: "BATEA", label: "Con Batea" },
-                      ]
-                }
+                items={[
+                  { value: "NINGUNO", label: "Sin Mandil / Batea" },
+                  ...editAccessoryOptions.map((option) => ({ value: option, label: option === "MANDIL" ? "Con Mandil" : "Con Batea" })),
+                ]}
               />
             )}
             {(sale.planchas || 0) >= 80 && !saleMiniOnly && (
@@ -6188,7 +6063,7 @@ function SaleEditModal({
                 {redemptionItemsForWarehouse(saleWarehouse)
                   .filter((item) =>
                     editZoneProgram
-                      ? ZONE_REDEMPTION_ITEM_IDS[editZoneProgram === "LECHE_CUSCO" ? "CUSCO" : "HUARAZ"].includes(item.id) ||
+                      ? programConfigItemIds(programConfigOf(editZoneProgram)).includes(item.id) ||
                         (Number(effectiveRequirements[item.id]) || 0) > 0
                       : true,
                   )
@@ -6559,6 +6434,753 @@ function TableSearch({
   );
 }
 
+// ---------------------------------------------------------------- Módulo Dinámicas
+// Admin y Analista: ver, editar y crear dinámicas de canje y productos de canje sin tocar código.
+// Cada dinámica se define por bloques (1, 4, 10 y 80 planchas), unidades y minis; al guardar, el servidor
+// regenera sus tramos en la Tabla Canjes (1, 2–3, 4, 5–7, 8–9, 10, 11–13, 14–19, 20–79, 80, 81+).
+type DynamicsDraft = {
+  isNew: boolean;
+  program: CanjeProgramDef;
+  config: ProgramConfig;
+  columns: string[];
+  zonesText: string;
+};
+function blankProgramDef(): CanjeProgramDef {
+  return {
+    id: "",
+    name: "",
+    groupId: "",
+    groupName: "",
+    versionName: "",
+    detail: "",
+    order: (Math.max(0, ...canjePrograms().filter((program) => !program.noCanje).map((program) => program.order)) || 50) + 10,
+    status: "ACTIVO",
+    zones: { mode: "ALL", list: [] },
+    validFrom: null,
+    validTo: null,
+    fallbackId: null,
+    minPlanchasByZone: [],
+    onlyLargePanetones: false,
+    multiplier: true,
+  };
+}
+function zonesSummary(program: CanjeProgramDef) {
+  if (program.zones.mode === "ALL") return "Todos los almacenes";
+  const list = program.zones.list.map(titleCaseZone).join(", ");
+  return program.zones.mode === "ONLY" ? `Solo ${list}` : `Todos menos ${list}`;
+}
+function titleCaseZone(zone: string) {
+  return zone.toLowerCase().replace(/(^|\s)\S/g, (letter) => letter.toUpperCase());
+}
+function formatProgramDay(day?: string | null) {
+  if (!day) return "";
+  const [year, month, date] = day.split("-");
+  return `${date}/${month}/${year}`;
+}
+function vigenciaSummary(program: CanjeProgramDef) {
+  if (program.validFrom && program.validTo) return `Del ${formatProgramDay(program.validFrom)} al ${formatProgramDay(program.validTo)}`;
+  if (program.validFrom) return `Desde ${formatProgramDay(program.validFrom)}`;
+  if (program.validTo) return `Hasta ${formatProgramDay(program.validTo)}`;
+  return "Siempre";
+}
+function canjeItemNames(): Record<string, string> {
+  return Object.fromEntries(canjeCatalog.items.map((item) => [item.id, item.name]));
+}
+function toRuleRows(rules: RedemptionRule[]): CanjeRuleRow[] {
+  return rules.map((rule) => ({
+    id: rule.id,
+    code: rule.code,
+    name: rule.name,
+    saleMode: rule.saleMode,
+    quantityBasis: rule.quantityBasis,
+    minQuantity: Number(rule.minQuantity) || 0,
+    maxQuantity: rule.maxQuantity === null || rule.maxQuantity === undefined ? null : Number(rule.maxQuantity),
+    minExclusive: Boolean(rule.minExclusive),
+    repeatable: Boolean(rule.repeatable),
+    stepQuantity: rule.stepQuantity ?? null,
+    eligibleSkus: rule.eligibleSkus || [],
+    accessory: rule.accessory,
+    items: (rule.items || {}) as Record<string, number>,
+    validFrom: rule.validFrom || null,
+    validTo: rule.validTo || null,
+    priority: Number(rule.priority) || 0,
+    status: rule.status === "INACTIVO" ? "INACTIVO" : "ACTIVO",
+    program: ruleProgramId(rule),
+  }));
+}
+function CanjeItemsInputs({
+  columns,
+  items,
+  onChange,
+  testId,
+}: {
+  columns: string[];
+  items: Record<string, number>;
+  onChange: (items: Record<string, number>) => void;
+  testId: string;
+}) {
+  const names = canjeItemNames();
+  return (
+    <>
+      {columns.map((itemId) => (
+        <input
+          key={itemId}
+          className="input dyn-qty"
+          type="number"
+          min={0}
+          step={1}
+          aria-label={names[itemId] || itemId}
+          value={Number(items[itemId]) || ""}
+          placeholder="0"
+          onChange={(event) => {
+            const qty = Math.max(0, Math.floor(Number(event.target.value) || 0));
+            const next = { ...items };
+            if (qty) next[itemId] = qty;
+            else delete next[itemId];
+            onChange(next);
+          }}
+          data-testid={`${testId}-${itemId.toLowerCase()}`}
+        />
+      ))}
+    </>
+  );
+}
+function CanjeDynamicsModule({
+  user,
+  notify,
+}: {
+  user: AppUser;
+  notify: (message: string, error?: boolean) => void;
+}) {
+  useCanjeCatalog();
+  const [rules, setRules] = useState<RedemptionRule[]>([]);
+  const [draft, setDraft] = useState<DynamicsDraft | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [itemsOpen, setItemsOpen] = useState(false);
+  const [newItemName, setNewItemName] = useState("");
+  const [search, setSearch] = useState("");
+  const authHeaders = {
+    "Content-Type": "application/json",
+    "x-admin-dni": user.dni,
+    "x-admin-key": sessionAdminKey(user),
+  };
+  const loadRules = async () => {
+    try {
+      const response = await fetch("/api/app-storage/redemption-rules");
+      const payload = await response.json();
+      if (response.ok) setRules(Array.isArray(payload.rules) ? payload.rules : []);
+    } catch {
+      /* la vista previa de cambios queda vacía */
+    }
+  };
+  useEffect(() => {
+    void reloadCanjeCatalog().catch((error) => notify(error instanceof Error ? error.message : "No se pudieron cargar las dinámicas.", true));
+    void loadRules();
+  }, []);
+  const programs = sortedPrograms(canjePrograms());
+  const names = canjeItemNames();
+  const visible = programs.filter((program) =>
+    `${program.name} ${program.groupName} ${program.versionName} ${program.id} ${zonesSummary(program)}`
+      .toLowerCase()
+      .includes(search.trim().toLowerCase()),
+  );
+  const groups = [...new Map(programs.map((program) => [program.groupId, program.groupName])).entries()];
+
+  const openEditor = (program: CanjeProgramDef | null) => {
+    const base = program ? { ...program, zones: { ...program.zones, list: [...program.zones.list] }, minPlanchasByZone: [...(program.minPlanchasByZone || [])] } : blankProgramDef();
+    const config = program ? normalizeProgramConfig(programConfigOf(program.id)) : normalizeProgramConfig({});
+    const used = programConfigItemIds(config).filter((id) => id !== "MANDIL" || !config.accessories.options.includes("MANDIL")).filter((id) => id !== "BATEA" || Object.values(config.blocks).some((items) => items.BATEA) || config.units.some((tier) => tier.items.BATEA) || !config.accessories.options.includes("BATEA"));
+    setDraft({
+      isNew: !program,
+      program: base,
+      config,
+      columns: used.length ? used : canjeCatalog.items.filter((item) => item.status === "ACTIVO").slice(0, 1).map((item) => item.id),
+      zonesText: base.zones.list.join(", "),
+    });
+  };
+  const updateProgram = (patch: Partial<CanjeProgramDef>) => setDraft((current) => (current ? { ...current, program: { ...current.program, ...patch } } : current));
+  const updateConfig = (patch: Partial<ProgramConfig>) => setDraft((current) => (current ? { ...current, config: { ...current.config, ...patch } } : current));
+
+  const draftProgram = draft
+    ? (normalizeProgramDef({
+        ...draft.program,
+        id: draft.isNew ? canjeCode(draft.program.name) || "NUEVA_DINAMICA" : draft.program.id,
+        groupId: draft.program.groupId || canjeCode(draft.program.groupName || draft.program.name),
+        zones: { mode: draft.program.zones.mode, list: draft.zonesText.split(/[,;\n]/).map((zone) => zone.trim()).filter(Boolean) },
+      }) as CanjeProgramDef | null)
+    : null;
+  const draftConfig = draft ? normalizeProgramConfig(draft.config) : null;
+  const currentRules = draftProgram ? toRuleRows(rules).filter((rule) => rule.program === draftProgram.id) : [];
+  const preview = draftProgram && draftConfig ? generateProgramRules(draftProgram, draftConfig, currentRules) : [];
+  const differences = draft && !draft.isNew && draftProgram ? compareProgramRules(preview, currentRules) : [];
+  const configErrors = draftConfig ? programConfigErrors(draftConfig) : [];
+
+  const save = async () => {
+    if (!draft || !draftProgram || !draftConfig) return;
+    if (!draft.program.name.trim()) return notify("Escribe el nombre de la dinámica.", true);
+    if (configErrors.length) return notify(configErrors.join(" "), true);
+    setSaving(true);
+    try {
+      const response = await fetch("/api/app-storage/canje-programs", {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({ isNew: draft.isNew, program: draftProgram, config: draftConfig }),
+      });
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(payload.message || "No se pudo guardar la dinámica.");
+      applyCanjeCatalog(payload, true);
+      await loadRules();
+      setDraft(null);
+      notify(
+        `Dinámica ${draftProgram.name} guardada: ${payload.rulesSaved || 0} tramos en la Tabla Canjes${payload.rulesDisabled ? `, ${payload.rulesDisabled} desactivados` : ""}.`,
+      );
+    } catch (error) {
+      notify(error instanceof Error ? error.message : "No se pudo guardar la dinámica.", true);
+    } finally {
+      setSaving(false);
+    }
+  };
+  const saveItem = async (item: { id?: string; name: string; status?: string; isNew?: boolean }) => {
+    try {
+      const response = await fetch("/api/app-storage/canje-items", {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({ item }),
+      });
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(payload.message || "No se pudo guardar el producto de canje.");
+      applyCanjeCatalog(payload, true);
+      notify(item.isNew ? `Producto de canje ${item.name} creado. Ya aparece en el stock de los almacenes que usen sus dinámicas.` : "Producto de canje actualizado.");
+      return true;
+    } catch (error) {
+      notify(error instanceof Error ? error.message : "No se pudo guardar el producto de canje.", true);
+      return false;
+    }
+  };
+  const blockSummary = (program: CanjeProgramDef) => {
+    if (program.noCanje) return "Solo la venta del Panetón";
+    const config = programConfigOf(program.id);
+    return (["1", "4", "10", "80"] as const)
+      .map((block) => `${block}: ${describeItems(config.blocks[block], names) || "—"}`)
+      .join(" · ");
+  };
+
+  return (
+    <section className="admin-module" data-testid="canje-dynamics-module">
+      <div className="admin-intro">
+        <div>
+          <span className="eyebrow">CANJES</span>
+          <h2>Dinámicas</h2>
+          <p>
+            Todas las dinámicas de canje. Edita sus bloques (1, 4, 10 y 80 planchas), unidades, minis, zonas y vigencia, o crea
+            una nueva: al guardar se actualizan sus tramos en la Tabla Canjes y el selector de los promotores.
+          </p>
+        </div>
+        <div className="page-actions">
+          <Btn variant="outline" onClick={() => setItemsOpen(true)} testId="button-canje-items">
+            <Gift /> Productos de canje
+          </Btn>
+          <Btn onClick={() => openEditor(null)} testId="button-new-dynamic">
+            <Plus /> Nueva dinámica
+          </Btn>
+        </div>
+      </div>
+      <section className="panel">
+        <div className="panel-body sales-panel-body">
+          <TableSearch
+            value={search}
+            onChange={setSearch}
+            fields="Nombre, grupo, versión, código y zonas."
+            count={visible.length}
+            total={programs.length}
+          />
+          <div className="module-table-wrap">
+            <div className="module-table">
+              <div className="module-table-row module-table-header cols-6">
+                <span>Dinámica</span>
+                <span>Dónde aplica</span>
+                <span>Vigencia</span>
+                <span>Bloques (planchas)</span>
+                <span>Estado</span>
+                <span>Acciones</span>
+              </div>
+              {visible.map((program) => (
+                <article className="module-table-row cols-6" key={program.id} data-testid={`dynamic-row-${program.id.toLowerCase()}`}>
+                  <span>
+                    <strong>{program.name}</strong>
+                    <small>
+                      {program.groupName}
+                      {program.versionName && program.versionName !== program.groupName ? ` · ${program.versionName}` : ""} · {program.id}
+                    </small>
+                  </span>
+                  <span>
+                    <strong>{zonesSummary(program)}</strong>
+                    {program.minPlanchasByZone?.length ? (
+                      <small>
+                        {program.minPlanchasByZone.map((entry) => `${titleCaseZone(entry.zone)}: desde ${entry.min} planchas`).join(" · ")}
+                      </small>
+                    ) : null}
+                  </span>
+                  <span>
+                    <strong>{vigenciaSummary(program)}</strong>
+                    {program.fallbackId ? <small>Si no aplica: {programLabel(program.fallbackId)}</small> : null}
+                  </span>
+                  <span>
+                    <small>{blockSummary(program)}</small>
+                  </span>
+                  <span>
+                    <StatusPill status={program.status} />
+                  </span>
+                  <span className="row-actions">
+                    <Btn variant="ghost" onClick={() => openEditor(program)} testId={`button-edit-dynamic-${program.id.toLowerCase()}`}>
+                      <Pencil /> Editar
+                    </Btn>
+                  </span>
+                </article>
+              ))}
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {draft && draftProgram && draftConfig && (
+        <Modal
+          title={draft.isNew ? "Nueva dinámica" : `Editar ${draft.program.name}`}
+          detail={
+            draft.isNew
+              ? `Código: ${canjeCode(draft.program.name) || "(se arma con el nombre)"}`
+              : `Código: ${draftProgram.id}. Al guardar se regeneran sus tramos en la Tabla Canjes.`
+          }
+          close={() => setDraft(null)}
+          className="modal-wide dyn-modal"
+        >
+          <div className="dyn-editor" data-testid="dynamic-editor">
+            <h3>Datos</h3>
+            <div className="form-grid">
+              <Field label="Nombre *">
+                <Input value={draft.program.name} onChange={(value) => updateProgram({ name: value })} placeholder="Ej. Canje Tazas (Arequipa)" testId="input-dynamic-name" />
+              </Field>
+              <Field label="Botón del selector (grupo)">
+                <input
+                  className="input"
+                  list="dynamic-groups"
+                  value={draft.program.groupName}
+                  placeholder={draft.program.name || "Ej. Tradicional"}
+                  onChange={(event) => {
+                    const groupName = event.target.value;
+                    const existing = groups.find(([, name]) => name.toLowerCase() === groupName.trim().toLowerCase());
+                    updateProgram({ groupName, groupId: existing ? existing[0] : canjeCode(groupName) });
+                  }}
+                  data-testid="input-dynamic-group"
+                />
+                <datalist id="dynamic-groups">
+                  {groups.map(([id, name]) => (
+                    <option value={name} key={id} />
+                  ))}
+                </datalist>
+              </Field>
+              <Field label="Versión (si el grupo tiene varias)">
+                <Input value={draft.program.versionName} onChange={(value) => updateProgram({ versionName: value })} placeholder="Ej. Nueva (desde 25/11)" />
+              </Field>
+              <Field label="Detalle (texto corto)">
+                <Input value={draft.program.detail} onChange={(value) => updateProgram({ detail: value })} placeholder="Ej. Tazas Todinno desde 4 planchas" testId="input-dynamic-detail" />
+              </Field>
+              <Field label="Orden en el selector">
+                <Input type="number" value={draft.program.order} onChange={(value) => updateProgram({ order: Number(value) || 0 })} />
+              </Field>
+              <SelectField
+                label="Estado"
+                value={draft.program.status}
+                onChange={(value) => updateProgram({ status: value === "INACTIVO" ? "INACTIVO" : "ACTIVO" })}
+                items={[
+                  { value: "ACTIVO", label: "Activa" },
+                  { value: "INACTIVO", label: "Inactiva (no aparece al vender)" },
+                ]}
+              />
+            </div>
+
+            <h3>Dónde y cuándo aplica</h3>
+            <div className="form-grid">
+              <SelectField
+                label="Zonas"
+                value={draft.program.zones.mode}
+                onChange={(value) =>
+                  updateProgram({ zones: { mode: value === "ONLY" || value === "EXCEPT" ? value : "ALL", list: draft.program.zones.list } })
+                }
+                items={[
+                  { value: "ALL", label: "Todos los almacenes" },
+                  { value: "ONLY", label: "Solo en estas zonas" },
+                  { value: "EXCEPT", label: "Todos menos estas zonas" },
+                ]}
+              />
+              {draft.program.zones.mode !== "ALL" && (
+                <Field label="Zonas (separadas por coma)">
+                  <Input value={draft.zonesText} onChange={(value) => setDraft({ ...draft, zonesText: value })} placeholder="Ej. CUSCO, AREQUIPA" testId="input-dynamic-zones" />
+                </Field>
+              )}
+              <Field label="Vigente desde">
+                <Input type="date" value={draft.program.validFrom || ""} onChange={(value) => updateProgram({ validFrom: value || null })} />
+              </Field>
+              <Field label="Vigente hasta">
+                <Input type="date" value={draft.program.validTo || ""} onChange={(value) => updateProgram({ validTo: value || null })} />
+              </Field>
+              <SelectField
+                label="Si no aplica, usar"
+                value={draft.program.fallbackId || ""}
+                placeholder="La dinámica por defecto"
+                onChange={(value) => updateProgram({ fallbackId: value || null })}
+                items={programs
+                  .filter((program) => program.id !== draftProgram.id && !program.noCanje)
+                  .map((program) => ({ value: program.id, label: program.name }))}
+              />
+            </div>
+            <p className="form-hint">
+              La zona es una palabra que aparece en el departamento, provincia, distrito o nombre del almacén o mercado (ej. CUSCO, HUARAZ, TACNA).
+              Juliaca y Puno siguen siempre sin canje.
+            </p>
+            <div className="dyn-min-zones">
+              <span className="form-label">Mínimo de planchas por zona (ej. Tacna: desde 4 planchas; unidades no)</span>
+              {(draft.program.minPlanchasByZone || []).map((entry, index) => (
+                <div className="dyn-inline" key={index}>
+                  <Input
+                    value={entry.zone}
+                    placeholder="Zona"
+                    onChange={(value) =>
+                      updateProgram({ minPlanchasByZone: (draft.program.minPlanchasByZone || []).map((row, at) => (at === index ? { ...row, zone: value } : row)) })
+                    }
+                  />
+                  <Input
+                    type="number"
+                    min={1}
+                    value={entry.min}
+                    onChange={(value) =>
+                      updateProgram({
+                        minPlanchasByZone: (draft.program.minPlanchasByZone || []).map((row, at) => (at === index ? { ...row, min: Math.max(1, Number(value) || 1) } : row)),
+                      })
+                    }
+                  />
+                  <Btn variant="ghost" onClick={() => updateProgram({ minPlanchasByZone: (draft.program.minPlanchasByZone || []).filter((_, at) => at !== index) })} title="Quitar">
+                    <X />
+                  </Btn>
+                </div>
+              ))}
+              <Btn variant="outline" onClick={() => updateProgram({ minPlanchasByZone: [...(draft.program.minPlanchasByZone || []), { zone: "", min: 4 }] })}>
+                <Plus /> Agregar mínimo por zona
+              </Btn>
+            </div>
+            <div className="dyn-checks">
+              <label>
+                <input type="checkbox" checked={draft.program.multiplier} onChange={(event) => updateProgram({ multiplier: event.target.checked })} />
+                Permite multiplicador x2–x4 desde 80 planchas
+              </label>
+              <label>
+                <input
+                  type="checkbox"
+                  checked={Boolean(draft.program.onlyLargePanetones)}
+                  onChange={(event) => updateProgram({ onlyLargePanetones: event.target.checked })}
+                />
+                Solo panetones grandes (mayor a 800 g): con unidades o minis no hay canje
+              </label>
+            </div>
+
+            {draft.program.noCanje ? (
+              <div className="notice">
+                <strong>Venta sin canjes</strong>
+                <p>Esta dinámica solo registra la venta del Panetón: no tiene tabla de canje.</p>
+              </div>
+            ) : (
+              <>
+                <h3>Tabla por bloques</h3>
+                <p className="form-hint">
+                  Los demás tramos se arman sumando bloques: 2–3 = 1 + 1 · 5–7 = 4 + 1 · 8–9 = 4 + 4 · 11–13 = 10 + 1 · 14–19 = 10 + 4 ·
+                  20–79 = 10 + 10 · 81 o más = 80 + 10.
+                </p>
+                <div className="dyn-columns">
+                  {draft.columns.map((itemId) => (
+                    <span className="dyn-chip" key={itemId}>
+                      {names[itemId] || itemId}
+                      <button
+                        type="button"
+                        aria-label={`Quitar ${names[itemId] || itemId}`}
+                        onClick={() => {
+                          const strip = (items: Record<string, number>) => {
+                            const next = { ...items };
+                            delete next[itemId];
+                            return next;
+                          };
+                          setDraft({
+                            ...draft,
+                            columns: draft.columns.filter((id) => id !== itemId),
+                            config: {
+                              ...draft.config,
+                              blocks: { "1": strip(draft.config.blocks["1"]), "4": strip(draft.config.blocks["4"]), "10": strip(draft.config.blocks["10"]), "80": strip(draft.config.blocks["80"]) },
+                              units: draft.config.units.map((tier) => ({ ...tier, items: strip(tier.items) })),
+                              minis: { half: strip(draft.config.minis.half), full: strip(draft.config.minis.full) },
+                            },
+                          });
+                        }}
+                      >
+                        ×
+                      </button>
+                    </span>
+                  ))}
+                  <select
+                    className="select dyn-add-item"
+                    value=""
+                    onChange={(event) => {
+                      if (!event.target.value) return;
+                      setDraft({ ...draft, columns: [...draft.columns, event.target.value] });
+                    }}
+                    data-testid="select-dynamic-add-item"
+                  >
+                    <option value="">+ Agregar producto de canje</option>
+                    {canjeCatalog.items
+                      .filter((item) => item.status === "ACTIVO" && !draft.columns.includes(item.id))
+                      .map((item) => (
+                        <option key={item.id} value={item.id}>
+                          {item.name}
+                        </option>
+                      ))}
+                  </select>
+                </div>
+                <div className="dyn-grid" style={{ gridTemplateColumns: `minmax(130px, 1.4fr) repeat(${Math.max(1, draft.columns.length)}, minmax(70px, 1fr))` }}>
+                  <span className="dyn-head">Compra</span>
+                  {draft.columns.map((itemId) => (
+                    <span className="dyn-head" key={itemId}>
+                      {names[itemId] || itemId}
+                    </span>
+                  ))}
+                  {(["1", "4", "10", "80"] as const).map((block) => (
+                    <div className="dyn-row" key={block} style={{ display: "contents" }}>
+                      <span className="dyn-label">{block === "1" ? "1 plancha" : `${block} planchas`}</span>
+                      <CanjeItemsInputs
+                        columns={draft.columns}
+                        items={draft.config.blocks[block]}
+                        onChange={(items) => updateConfig({ blocks: { ...draft.config.blocks, [block]: items } })}
+                        testId={`input-block-${block}`}
+                      />
+                    </div>
+                  ))}
+                </div>
+
+                <h3>Mandil / Batea opcional (desde 10 planchas)</h3>
+                <div className="dyn-checks">
+                  {(["MANDIL", "BATEA"] as const).map((accessory) => (
+                    <label key={accessory}>
+                      <input
+                        type="checkbox"
+                        checked={draft.config.accessories.options.includes(accessory)}
+                        onChange={(event) =>
+                          updateConfig({
+                            accessories: {
+                              ...draft.config.accessories,
+                              options: event.target.checked
+                                ? [...draft.config.accessories.options, accessory]
+                                : draft.config.accessories.options.filter((option) => option !== accessory),
+                            },
+                          })
+                        }
+                      />
+                      {accessory === "MANDIL" ? "Con Mandil" : "Con Batea"}
+                    </label>
+                  ))}
+                </div>
+                {draft.config.accessories.options.length > 0 && (
+                  <div className="form-grid">
+                    {(["10", "80"] as const).map((block) => (
+                      <Field label={`Por bloque de ${block} planchas`} key={block}>
+                        <Input
+                          type="number"
+                          min={0}
+                          value={draft.config.accessories.perBlock[block]}
+                          onChange={(value) =>
+                            updateConfig({ accessories: { ...draft.config.accessories, perBlock: { ...draft.config.accessories.perBlock, [block]: Math.max(0, Number(value) || 0) } } })
+                          }
+                        />
+                      </Field>
+                    ))}
+                  </div>
+                )}
+
+                <h3>Unidades</h3>
+                <div className="dyn-grid" style={{ gridTemplateColumns: `90px 90px 110px repeat(${Math.max(1, draft.columns.length)}, minmax(70px, 1fr)) 44px` }}>
+                  <span className="dyn-head">Desde</span>
+                  <span className="dyn-head">Hasta</span>
+                  <span className="dyn-head">¿Por unidad?</span>
+                  {draft.columns.map((itemId) => (
+                    <span className="dyn-head" key={itemId}>
+                      {names[itemId] || itemId}
+                    </span>
+                  ))}
+                  <span className="dyn-head" />
+                  {draft.config.units.map((tier, index) => (
+                    <div className="dyn-row" key={index} style={{ display: "contents" }}>
+                      <input
+                        className="input dyn-qty"
+                        type="number"
+                        min={1}
+                        value={tier.min}
+                        onChange={(event) =>
+                          updateConfig({ units: draft.config.units.map((row, at) => (at === index ? { ...row, min: Math.max(1, Number(event.target.value) || 1) } : row)) })
+                        }
+                      />
+                      <input
+                        className="input dyn-qty"
+                        type="number"
+                        min={1}
+                        value={tier.max}
+                        onChange={(event) =>
+                          updateConfig({ units: draft.config.units.map((row, at) => (at === index ? { ...row, max: Math.max(1, Number(event.target.value) || 1) } : row)) })
+                        }
+                      />
+                      <label className="dyn-check-cell">
+                        <input
+                          type="checkbox"
+                          checked={tier.perUnit}
+                          onChange={(event) => updateConfig({ units: draft.config.units.map((row, at) => (at === index ? { ...row, perUnit: event.target.checked } : row)) })}
+                        />
+                        Sí
+                      </label>
+                      <CanjeItemsInputs
+                        columns={draft.columns}
+                        items={tier.items}
+                        onChange={(items) => updateConfig({ units: draft.config.units.map((row, at) => (at === index ? { ...row, items } : row)) })}
+                        testId={`input-units-${index}`}
+                      />
+                      <Btn variant="ghost" onClick={() => updateConfig({ units: draft.config.units.filter((_, at) => at !== index) })} title="Quitar tramo">
+                        <X />
+                      </Btn>
+                    </div>
+                  ))}
+                </div>
+                <Btn
+                  variant="outline"
+                  onClick={() => {
+                    const last = draft.config.units[draft.config.units.length - 1];
+                    const min = last ? last.max + 1 : 1;
+                    updateConfig({ units: [...draft.config.units, { min, max: min, perUnit: false, items: {} }] });
+                  }}
+                >
+                  <Plus /> Agregar tramo de unidades
+                </Btn>
+                <p className="form-hint">Sin tramos de unidades, las ventas por unidad no llevan canje con esta dinámica.</p>
+
+                <h3>Minis (80/85 g)</h3>
+                <div className="dyn-grid" style={{ gridTemplateColumns: `minmax(130px, 1.4fr) repeat(${Math.max(1, draft.columns.length)}, minmax(70px, 1fr))` }}>
+                  <span className="dyn-head">Compra</span>
+                  {draft.columns.map((itemId) => (
+                    <span className="dyn-head" key={itemId}>
+                      {names[itemId] || itemId}
+                    </span>
+                  ))}
+                  {(["half", "full"] as const).map((kind) => (
+                    <div className="dyn-row" key={kind} style={{ display: "contents" }}>
+                      <span className="dyn-label">{kind === "half" ? "½ plancha (24 und)" : "1 plancha o más"}</span>
+                      <CanjeItemsInputs
+                        columns={draft.columns}
+                        items={draft.config.minis[kind]}
+                        onChange={(items) => updateConfig({ minis: { ...draft.config.minis, [kind]: items } })}
+                        testId={`input-minis-${kind}`}
+                      />
+                    </div>
+                  ))}
+                </div>
+
+                <h3>Vista previa: tramos que se guardarán en la Tabla Canjes</h3>
+                {configErrors.length > 0 && (
+                  <div className="stock-warning">
+                    <AlertTriangle /> {configErrors.join(" ")}
+                  </div>
+                )}
+                {preview.length ? (
+                  <div className="dyn-preview" data-testid="dynamic-preview">
+                    {preview.map((rule) => (
+                      <div className="dyn-preview-row" key={rule.id}>
+                        <span>{rule.name.replace(`${draftProgram.name} · `, "")}</span>
+                        <strong>{describeItems(rule.items, names)}</strong>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="form-hint">Aún no da ningún canje: completa al menos un bloque, tramo de unidades o minis.</p>
+                )}
+                {!draft.isNew && (
+                  <div className={`notice ${differences.length ? "" : "notice-ok"}`} data-testid="dynamic-differences">
+                    <strong>{differences.length ? `Cambios en la Tabla Canjes (${differences.length})` : "Sin cambios en la Tabla Canjes"}</strong>
+                    {differences.length ? (
+                      <ul>
+                        {differences.slice(0, 20).map((difference) => (
+                          <li key={difference}>{difference}</li>
+                        ))}
+                        {differences.length > 20 && <li>… y {differences.length - 20} más.</li>}
+                      </ul>
+                    ) : (
+                      <p>Los tramos actuales ya coinciden con estos bloques.</p>
+                    )}
+                  </div>
+                )}
+              </>
+            )}
+            <div className="modal-actions">
+              <Btn variant="outline" onClick={() => setDraft(null)}>
+                Cancelar
+              </Btn>
+              <Btn onClick={() => void save()} disabled={saving} testId="button-save-dynamic">
+                <Check /> {saving ? "Guardando..." : "Guardar dinámica"}
+              </Btn>
+            </div>
+          </div>
+        </Modal>
+      )}
+
+      {itemsOpen && (
+        <Modal title="Productos de canje" detail="Lo que se entrega en los canjes. Al crear uno, aparece en el stock de los almacenes que usen sus dinámicas." close={() => setItemsOpen(false)} className="modal-wide">
+          <div className="dyn-items" data-testid="canje-items-modal">
+            <div className="dyn-inline">
+              <Input value={newItemName} onChange={setNewItemName} placeholder="Ej. Taza Todinno" testId="input-new-canje-item" />
+              <Btn
+                onClick={async () => {
+                  if (!newItemName.trim()) return notify("Escribe el nombre del producto de canje.", true);
+                  if (await saveItem({ name: newItemName.trim(), isNew: true })) setNewItemName("");
+                }}
+                testId="button-create-canje-item"
+              >
+                <Plus /> Crear
+              </Btn>
+            </div>
+            <div className="module-table">
+              <div className="module-table-row module-table-header cols-4">
+                <span>Producto</span>
+                <span>Código</span>
+                <span>Estado</span>
+                <span>Acciones</span>
+              </div>
+              {canjeCatalog.items.map((item) => (
+                <article className="module-table-row cols-4" key={item.id}>
+                  <span>
+                    <strong>{item.name}</strong>
+                  </span>
+                  <span>
+                    <small>{item.id}</small>
+                  </span>
+                  <span>
+                    <StatusPill status={item.status} />
+                  </span>
+                  <span className="row-actions">
+                    <Btn variant="ghost" onClick={() => void saveItem({ id: item.id, name: item.name, status: item.status === "ACTIVO" ? "INACTIVO" : "ACTIVO" })}>
+                      {item.status === "ACTIVO" ? "Desactivar" : "Activar"}
+                    </Btn>
+                  </span>
+                </article>
+              ))}
+            </div>
+          </div>
+        </Modal>
+      )}
+    </section>
+  );
+}
+
 function RedemptionRulesModule({
   user,
   productPrices,
@@ -6736,17 +7358,7 @@ function RedemptionRulesModule({
                     <span>
                       <strong>{rule.name}</strong>
                       <small>
-                        {redemptionRuleProgram(rule) === "EXCEPCIONAL"
-                          ? "Excepcional (Spaghetti + Bateas) · "
-                          : redemptionRuleProgram(rule) === "SOLO_AVENA"
-                            ? "Solo Avena · "
-                          : redemptionRuleProgram(rule) === "EXCEPCIONAL_BATEAS"
-                            ? "Tradicional nueva (desde 25/11) · "
-                          : redemptionRuleProgram(rule) === "SOLO_AVENA_ANTIGUA"
-                            ? "Solo Avena antigua · "
-                          : redemptionRuleProgram(rule) === "EXCEPCIONAL_ANTIGUA"
-                            ? "Excepcional antigua (solo Spaghetti) · "
-                            : "Tradicional · "}
+                        {programLabel(redemptionRuleProgram(rule))} ·{" "}
                         {rule.accessory === "NINGUNO" ? "Sin accesorio" : rule.accessory}
                       </small>
                     </span>
@@ -6814,16 +7426,9 @@ function RedemptionRulesModule({
               label="Escala *"
               value={redemptionRuleProgram(editing)}
               onChange={(value) => setEditing({ ...editing, program: value as CanjeProgram })}
-              items={[
-                { value: "TRADICIONAL", label: "Tradicional antigua" },
-                { value: "SOLO_AVENA", label: "Solo Avena · Avena Clásica + Bateas (todos los almacenes)" },
-                { value: "EXCEPCIONAL_BATEAS", label: "Tradicional nueva (desde 25/11)" },
-                { value: "EXCEPCIONAL", label: "Excepcional · Spaghetti + Bateas" },
-                { value: "SOLO_AVENA_ANTIGUA", label: "Solo Avena antigua" },
-                { value: "EXCEPCIONAL_ANTIGUA", label: "Excepcional antigua (solo Spaghetti)" },
-                { value: "LECHE_CUSCO", label: "Leche · solo almacén Cusco y sus mercados" },
-                { value: "CANJE_HUARAZ", label: "Huaraz · Todinnito, Gorro, Polo y Chaleco (solo almacén Huaraz)" },
-              ]}
+              items={sortedPrograms(canjePrograms())
+                .filter((program) => !program.noCanje)
+                .map((program) => ({ value: program.id, label: program.name }))}
             />
             <SelectField
               label="Tipo de venta *"
@@ -6974,12 +7579,8 @@ function RedemptionRulesModule({
             {redemptionItems
               .filter((item) => {
                 const program = redemptionRuleProgram(editing);
-                const allowed =
-                  program === "LECHE_CUSCO"
-                    ? ZONE_REDEMPTION_ITEM_IDS.CUSCO
-                    : program === "CANJE_HUARAZ"
-                      ? ZONE_REDEMPTION_ITEM_IDS.HUARAZ
-                      : BASE_REDEMPTION_ITEM_IDS;
+                const used = programConfigItemIds(programConfigOf(program));
+                const allowed = used.length ? used : baseRedemptionItemIds();
                 return allowed.includes(item.id) || (Number(editing.items[item.id]) || 0) > 0;
               })
               .map((item) => (
@@ -8380,7 +8981,7 @@ function LegacySalesDashboard({
 function WarehouseStockSummary() {
   const [warehouses,setWarehouses]=useState<Warehouse[]>([]);
   useEffect(()=>{void fetch("/api/app-storage/warehouses").then(async r=>{const p=await r.json();if(r.ok)setWarehouses(Array.isArray(p.warehouses)?p.warehouses:[]);}).catch(()=>setWarehouses([]));},[]);
-  return <section className="panel"><div className="panel-header"><div><h2>Stock actual de Almacenes</h2><p>Existencias centralizadas. Los promotores ya no administran stock personal.</p></div></div><div className="panel-body summary-table-wrap">{warehouses.length?<div className="stock-reconciliation-table"><div className="stock-reconciliation-row header"><span>Almacén</span><span>Panetón 900 g</span><span>Panetón 85 g</span><span>Avena</span><span>Batea</span><span>Mandil</span><span>Spaghetti</span><span>Canjes de zona</span></div>{warehouses.map(w=><div className="stock-reconciliation-row" key={w.id}><div><strong>{w.name}</strong><small>{w.department} · {w.province} · {w.district}</small></div><span>{Number(w.stock?.PANETON_900G)||0}</span><span>{Number(w.stock?.PANETON_85G)||0}</span><span>{Number(w.stock?.AVENA)||0}</span><span>{Number(w.stock?.BATEA)||0}</span><span>{Number(w.stock?.MANDIL)||0}</span><span>{Number(w.stock?.SPAGHETTI)||0}</span><span>{redemptionItemsForWarehouse(w).filter(item=>!BASE_REDEMPTION_ITEM_IDS.includes(item.id)).map(item=>`${item.label}: ${Number(w.stock?.[item.id])||0}`).join(" · ")||"—"}</span></div>)}</div>:<Empty title="Sin almacenes" detail="No hay existencias de almacén disponibles."/>}</div></section>;
+  return <section className="panel"><div className="panel-header"><div><h2>Stock actual de Almacenes</h2><p>Existencias centralizadas. Los promotores ya no administran stock personal.</p></div></div><div className="panel-body summary-table-wrap">{warehouses.length?<div className="stock-reconciliation-table"><div className="stock-reconciliation-row header"><span>Almacén</span><span>Panetón 900 g</span><span>Panetón 85 g</span><span>Avena</span><span>Batea</span><span>Mandil</span><span>Spaghetti</span><span>Canjes de zona</span></div>{warehouses.map(w=><div className="stock-reconciliation-row" key={w.id}><div><strong>{w.name}</strong><small>{w.department} · {w.province} · {w.district}</small></div><span>{Number(w.stock?.PANETON_900G)||0}</span><span>{Number(w.stock?.PANETON_85G)||0}</span><span>{Number(w.stock?.AVENA)||0}</span><span>{Number(w.stock?.BATEA)||0}</span><span>{Number(w.stock?.MANDIL)||0}</span><span>{Number(w.stock?.SPAGHETTI)||0}</span><span>{redemptionItemsForWarehouse(w).filter(item=>!["AVENA","BATEA","MANDIL","SPAGHETTI"].includes(item.id)).map(item=>`${item.label}: ${Number(w.stock?.[item.id])||0}`).join(" · ")||"—"}</span></div>)}</div>:<Empty title="Sin almacenes" detail="No hay existencias de almacén disponibles."/>}</div></section>;
 }
 
 function SalesDashboard({
@@ -9495,6 +10096,7 @@ const analystTabGroupOf: Record<string, string> = {
   marcas: "catalogos",
   categorias: "catalogos",
   "tabla-canjes": "catalogos",
+  dinamicas: "catalogos",
   almacen: "logistica",
   traslados: "logistica",
   asignaciones: "logistica",
@@ -9649,6 +10251,7 @@ function AnalystToday({
               <button type="button" onClick={() => onCreate("user")} data-testid="quick-new-user"><UserRound /> Nuevo usuario</button>
               <button type="button" onClick={() => onCreate("sale")} data-testid="quick-new-sale"><ShoppingBag /> Venta de promotor</button>
               <button type="button" onClick={() => onTab("traslados")}><Truck /> Traslado de stock</button>
+              <button type="button" onClick={() => onTab("dinamicas")}><Gift /> Dinámicas</button>
               <button type="button" onClick={() => onTab("tabla-canjes")}><Gift /> Tabla Canjes</button>
             </div>
           </div>
@@ -11531,6 +12134,7 @@ function AnalystApp({
           ["marcas", "Marcas"],
           ["categorias", "Categorías"],
           // Antes estaba solo en el menú del coordinador (donde nunca aparecía).
+          ["dinamicas", "Dinámicas"],
           ["tabla-canjes", "Tabla Canjes"],
         ]
       : []),
@@ -12074,6 +12678,7 @@ function AnalystApp({
           </div>
         </section>
       )}
+      {tab === "dinamicas" && <CanjeDynamicsModule user={user} notify={notify} />}
       {tab === "tabla-canjes" && (
         <RedemptionRulesModule
           user={user}
@@ -12313,7 +12918,7 @@ function AnalystApp({
                               : "Sin canje"}
                           </small>
                           {normalizeCanjeProgram(sale.canjeProgram) !== "TRADICIONAL" && (
-                            <small className="sales-canje-exc">{CANJE_PROGRAM_LABEL[normalizeCanjeProgram(sale.canjeProgram)]}</small>
+                            <small className="sales-canje-exc">{programLabel(normalizeCanjeProgram(sale.canjeProgram))}</small>
                           )}
                         </span>
                         <span className="sales-evidence">
@@ -13200,7 +13805,9 @@ function PromoterApp({
   const [redemptionCount, setRedemptionCount] = useState(1);
   const [planchaAccessory, setPlanchaAccessory] = useState<"MANDIL" | "BATEA" | "NINGUNO">("NINGUNO");
   const [planchaMultiplier, setPlanchaMultiplier] = useState(1);
-  const [canjeProgram, setCanjeProgram] = useState<CanjeProgram>("EXCEPCIONAL_BATEAS");
+  const [canjeProgram, setCanjeProgram] = useState<CanjeProgram>(
+    () => sortedPrograms(canjePrograms()).find((program) => program.status === "ACTIVO" && !program.noCanje)?.id || DEFAULT_PROGRAM_ID,
+  );
   const [warehouses, setWarehouses] = useState<Warehouse[]>([]);
   const [redemptionRules, setRedemptionRules] = useState<RedemptionRule[]>([]);
   const [redemptionRulesLoaded, setRedemptionRulesLoaded] = useState(false);
@@ -13445,44 +14052,32 @@ function PromoterApp({
   // "Venta sin canjes" elegida por la promotora: solo se registra la venta del Panetón.
   const sinCanjeChosen = !forcedWithoutCanje && canjeProgram === "SIN_CANJE";
   const saleWithoutCanje = forcedWithoutCanje || sinCanjeChosen;
-  // Tacna: versión Nueva (con Bateas) solo desde 4 planchas; debajo se usa la Antigua.
-  const tacnaNuevaBlocked = !saleWithoutCanje && tacnaBateasBlocked(selectedMarket, mode, planchas);
   const saleDate = administrative
     ? new Date(administrative.date + "-05:00")
     : new Date();
-  // Canje Excepcional y Solo Avena: en todos los mercados, salvo zonas sin canje (Juliaca y Puno).
-  const exceptionalAllowed = !forcedWithoutCanje;
-  // Mecánicas de zona (Leche en Cusco, Huaraz): solo en el almacén de la zona y sus mercados.
-  const saleCanjeZone = canjeZoneOfLocation(selectedWarehouse) || (selectedWarehouse ? null : canjeZoneOfLocation(selectedMarket));
-  const zoneCanjeProgram = saleCanjeZone ? ZONE_CANJE_PROGRAM[saleCanjeZone] : null;
-  // Tradicional nueva: solo para ventas con fecha desde el 25/11.
-  const nuevaTradicionalAllowed = saleDate.getTime() >= TRADICIONAL_NUEVA_DESDE.getTime();
-  // Antes del 25/11 cada tipo usa su versión antigua.
+  // Dinámica que se aplica (módulo Dinámicas): la elegida si está disponible en esta zona y fecha;
+  // si no, su respaldo (ej. Nueva antes del 25/11 → Antigua; Tacna < 4 planchas → Antigua; Leche fuera de Cusco → Tradicional).
+  const programContext = { date: saleDate, warehouse: selectedWarehouse, market: selectedMarket, mode, planchas };
+  const programResolution = resolveEffectiveProgram(canjePrograms(), canjeProgram, programContext);
+  const effectiveProgramDef = forcedWithoutCanje ? programById(DEFAULT_PROGRAM_ID) : programResolution.program;
   const effectiveCanjeProgram: CanjeProgram = forcedWithoutCanje
-    ? "TRADICIONAL"
+    ? DEFAULT_PROGRAM_ID
     : sinCanjeChosen
-    ? "SIN_CANJE"
-    : (canjeProgram === "LECHE_CUSCO" || canjeProgram === "CANJE_HUARAZ")
-      ? canjeProgram === zoneCanjeProgram
-        ? canjeProgram
-        : nuevaTradicionalAllowed ? "EXCEPCIONAL_BATEAS" : "TRADICIONAL"
-    : (canjeProgram === "EXCEPCIONAL" || canjeProgram === "EXCEPCIONAL_ANTIGUA") && !exceptionalAllowed
-      ? "TRADICIONAL"
-      : (!nuevaTradicionalAllowed || tacnaNuevaBlocked) && canjeProgram in CANJE_ANTIGUA_OF
-        ? CANJE_ANTIGUA_OF[canjeProgram as keyof typeof CANJE_ANTIGUA_OF]
-        : canjeProgram;
-  const canjeGroup = CANJE_GROUP_OF[effectiveCanjeProgram];
-  const traditionalGroupActive = canjeGroup === "TRADICIONAL";
-  const exceptionalCanje = canjeGroup === "EXCEPCIONAL";
-  const soloAvenaCanje = canjeGroup === "SOLO_AVENA";
-  const antiguaCanje = effectiveCanjeProgram === "EXCEPCIONAL_ANTIGUA" || effectiveCanjeProgram === "SOLO_AVENA_ANTIGUA";
-  const exceptionalBateasCanje = effectiveCanjeProgram === "EXCEPCIONAL_BATEAS";
-  const zoneCanje = effectiveCanjeProgram === "LECHE_CUSCO" || effectiveCanjeProgram === "CANJE_HUARAZ";
-  const availablePlanchaAccessories = planchas >= 10 && !miniOnlyPlancha && !exceptionalCanje && !exceptionalBateasCanje && !zoneCanje
-    ? soloAvenaCanje
-      ? (["NINGUNO" as const])
-      : (["MANDIL" as const, "BATEA" as const, "NINGUNO" as const])
-    : (["NINGUNO" as const]);
+      ? NO_CANJE_PROGRAM_ID
+      : effectiveProgramDef?.id || DEFAULT_PROGRAM_ID;
+  // Aviso cuando la dinámica elegida no aplica por mínimo de planchas en la zona (ej. Tacna).
+  const chosenProgramDef = programById(canjeProgram);
+  const minimumAvailability = chosenProgramDef && !saleWithoutCanje ? programAvailability(chosenProgramDef, programContext) : null;
+  const minimumNotice = minimumAvailability && !minimumAvailability.ok && minimumAvailability.reason === "MINIMO" ? minimumAvailability.message : null;
+  const canjeGroups = canjeProgramGroups({ date: saleDate, warehouse: selectedWarehouse, market: selectedMarket });
+  const canjeGroup = programById(effectiveCanjeProgram)?.groupId || effectiveCanjeProgram;
+  const effectiveConfig = programConfigOf(effectiveCanjeProgram);
+  // Dinámicas que dan canje por cada unidad (ej. Excepcional: 1 Spaghetti por unidad): un solo canje.
+  const perUnitCanjeProgram = effectiveConfig.units.length === 1 && effectiveConfig.units[0].perUnit;
+  const legacyTradicionalCanje = effectiveCanjeProgram === DEFAULT_PROGRAM_ID;
+  const accessoryOptions = effectiveConfig.accessories.options;
+  const availablePlanchaAccessories: ("MANDIL" | "BATEA" | "NINGUNO")[] =
+    planchas >= 10 && !miniOnlyPlancha && accessoryOptions.length ? [...accessoryOptions, "NINGUNO"] : ["NINGUNO"];
   useEffect(() => {
     if (planchas < 10) {
       setPlanchaAccessory("NINGUNO");
@@ -13490,7 +14085,7 @@ function PromoterApp({
     }
     const month = saleDate.getMonth() + 1;
     const preferred =
-      soloAvenaCanje
+      !accessoryOptions.length
         ? "NINGUNO"
         : (month === 9 || month === 10) && availablePlanchaAccessories.includes("MANDIL")
         ? "MANDIL"
@@ -13502,7 +14097,7 @@ function PromoterApp({
     selectedWarehouse?.id,
     planchas >= 10,
     saleDate.getMonth(),
-    soloAvenaCanje,
+    accessoryOptions.join(","),
   ]);
   const effectivePlanchaAccessory = availablePlanchaAccessories.includes(planchaAccessory)
     ? planchaAccessory
@@ -13511,9 +14106,9 @@ function PromoterApp({
     if (planchas < 80 && planchaMultiplier !== 1) setPlanchaMultiplier(1);
   }, [planchas, planchaMultiplier]);
 
-  // La leche es solo para Todinno / Costa / Pasqualino (mayor a 800 g): si la venta lleva minis, no hay leche.
+  // Dinámicas solo para panetones grandes (ej. Leche: Todinno / Costa / Pasqualino > 800 g): con minis o unidades no hay canje.
   const lecheBlockedByMinis =
-    effectiveCanjeProgram === "LECHE_CUSCO" &&
+    Boolean(programById(effectiveCanjeProgram)?.onlyLargePanetones) &&
     (mode !== "PLANCHAS" || normalizedPlanchaLines.some((line) => MINI_HALF_PLANCHA_SKUS.has(canonicalMiniSku(line.sku, line.product?.label))));
   const masterRuleMatch =
     !saleWithoutCanje && redemptionRulesLoaded && !lecheBlockedByMinis
@@ -13532,12 +14127,12 @@ function PromoterApp({
           accessory:
             mode === "PLANCHAS" ? effectivePlanchaAccessory : "NINGUNO",
           date: saleDate,
-          multiplier: planchaMultiplier,
+          multiplier: programById(effectiveCanjeProgram)?.multiplier === false ? 1 : planchaMultiplier,
         })
       : null;
 
   const bonusProducts =
-    saleWithoutCanje || redemptionRulesLoaded || exceptionalCanje || soloAvenaCanje || exceptionalBateasCanje || zoneCanje
+    saleWithoutCanje || redemptionRulesLoaded || !legacyTradicionalCanje
       ? []
       : bonusProductsFor(
           mode,
@@ -13557,9 +14152,9 @@ function PromoterApp({
         : 0;
   const canjeCount = lecheBlockedByMinis
     ? 0
-    : exceptionalCanje
+    : perUnitCanjeProgram
     ? 1
-    : (soloAvenaCanje || exceptionalBateasCanje || zoneCanje) && !masterRuleMatch
+    : !legacyTradicionalCanje && !masterRuleMatch
     ? mode === "UNIDADES"
       ? automaticUnitCanjeCount
       : 1
@@ -13585,35 +14180,24 @@ function PromoterApp({
   const requiredRedemptions =
     saleWithoutCanje || lecheBlockedByMinis
       ? ({} as Partial<RedemptionStock>)
-      : zoneCanje
-        ? masterRuleMatch
-          ? masterRuleMatch.items
-          : redemptionRulesLoaded
-          ? ({} as Partial<RedemptionStock>)
-          : scaleCanjeItems(
-              zoneCanjeItems(effectiveCanjeProgram as "LECHE_CUSCO" | "CANJE_HUARAZ", mode, total, planchas, miniOnlyPlancha),
-              mode === "PLANCHAS" && planchas >= 80 && !miniOnlyPlancha ? planchaMultiplier : 1,
-            )
       : miniHalfPlanchaCanje
-        ? ((exceptionalCanje ? { SPAGHETTI: 1 } : { AVENA: 2 }) as Partial<RedemptionStock>)
+        ? ({ ...effectiveConfig.minis.half } as Partial<RedemptionStock>)
         : miniPlanchaCanje
-          ? ((exceptionalCanje ? { SPAGHETTI: 2 } : { AVENA: MINI_PLANCHA_AVENAS }) as Partial<RedemptionStock>)
-        : masterRuleMatch
-          ? masterRuleMatch.items
-          : exceptionalCanje && !redemptionRulesLoaded
-            ? scaleCanjeItems(exceptionalCanjeItems(mode, total, planchas, miniOnlyPlancha, antiguaCanje), mode === "PLANCHAS" && planchas >= 80 && !miniOnlyPlancha ? planchaMultiplier : 1)
-          : soloAvenaCanje && !redemptionRulesLoaded
-            ? scaleCanjeItems(soloAvenaCanjeItems(mode, total, planchas, miniOnlyPlancha, effectivePlanchaAccessory === "BATEA", antiguaCanje), mode === "PLANCHAS" && planchas >= 80 && !miniOnlyPlancha ? planchaMultiplier : 1)
-          : exceptionalBateasCanje && !redemptionRulesLoaded
-            ? scaleCanjeItems(exceptionalBateasCanjeItems(mode, total, planchas, miniOnlyPlancha), mode === "PLANCHAS" && planchas >= 80 && !miniOnlyPlancha ? planchaMultiplier : 1)
-          : redemptionRulesLoaded
-            ? ({} as Partial<RedemptionStock>)
-            : mode === "PLANCHAS"
-              ? legacyPlanchaRequirements
-              : multiplyRedemptionRequirements(
-                  selectedBonusProduct?.components || {},
-                  canjeCount,
-                );
+          ? ({ ...effectiveConfig.minis.full } as Partial<RedemptionStock>)
+          : masterRuleMatch
+            ? masterRuleMatch.items
+            : redemptionRulesLoaded
+              ? ({} as Partial<RedemptionStock>)
+              : mode === "UNIDADES" && legacyTradicionalCanje
+                ? multiplyRedemptionRequirements(selectedBonusProduct?.components || {}, canjeCount)
+                : programFallbackCanje(effectiveCanjeProgram, {
+                    mode,
+                    units: total,
+                    planchas,
+                    miniOnly: miniOnlyPlancha,
+                    accessory: effectivePlanchaAccessory,
+                    multiplier: planchaMultiplier,
+                  });
   // Minis: se envía la escala solo si da exactamente su canje (2 o 4 Avenas);
   // si no, va sin escala y el servidor valida la dinámica de minis.
   const saleRuleMatch =
@@ -14788,15 +15372,13 @@ function PromoterApp({
             >
               {availablePlanchaAccessories.map((accessory) => (
                 <option value={accessory} key={accessory}>
-                  {soloAvenaCanje
-                    ? accessory === "BATEA"
-                      ? "Avena + Batea"
-                      : "Solo Avena"
-                    : accessory === "MANDIL"
+                  {accessory === "MANDIL"
                     ? "Con Mandil"
                     : accessory === "BATEA"
                       ? "Con Batea"
-                      : "Sin Mandil / Batea"}
+                      : accessoryOptions.length
+                        ? "Sin Mandil / Batea"
+                        : programLabel(effectiveCanjeProgram)}
                 </option>
               ))}
             </select>
@@ -14823,47 +15405,36 @@ function PromoterApp({
             <p>{UNIT_NO_CANJE_DETAIL}</p>
           </div>
         )}
-        {tacnaNuevaBlocked && nuevaTradicionalAllowed && (
+        {minimumNotice && (
           <div className="notice" data-testid="notice-tacna-no-canje">
-            <strong>{TACNA_NO_CANJE_TITLE}</strong>
-            <p>{TACNA_NO_CANJE_DETAIL}</p>
+            <strong>{minimumNotice}</strong>
+            <p>Para unidades y por debajo de ese mínimo se usa {programLabel(effectiveCanjeProgram)}.</p>
           </div>
         )}
         {!forcedWithoutCanje && (
           <div className="canje-program" data-testid="canje-program">
             <span className="canje-program-label">Tipo de canje</span>
             <div className="canje-program-options" role="radiogroup" aria-label="Tipo de canje">
-              {([
-                ["TRADICIONAL", "Tradicional"],
-                ["SOLO_AVENA", "Solo Avena"],
-                ...(exceptionalAllowed ? ([["EXCEPCIONAL", "Excepcional"]] as const) : []),
-                ...(zoneCanjeProgram === "LECHE_CUSCO" ? ([["LECHE_CUSCO", "Leche (Cusco)"]] as const) : []),
-                ...(zoneCanjeProgram === "CANJE_HUARAZ" ? ([["CANJE_HUARAZ", "Huaraz"]] as const) : []),
-                ["SIN_CANJE", "Venta sin canjes"],
-              ] as const).map(([group, label]) => {
-                const active = canjeGroup === group;
-                const versions = CANJE_GROUP_VERSIONS[group];
+              {canjeGroups.map((group) => {
+                const active = canjeGroup === group.id;
+                const single = group.programs.length === 1;
                 return (
                   <button
-                    key={group}
+                    key={group.id}
                     type="button"
                     role="radio"
                     aria-checked={active}
                     className={`canje-program-option${active ? " is-active" : ""}`}
-                    onClick={() =>
-                      setCanjeProgram(active ? effectiveCanjeProgram : nuevaTradicionalAllowed ? versions.nueva : versions.antigua)
-                    }
-                    data-testid={`button-canje-${group.toLowerCase().replace("_", "-")}`}
+                    onClick={() => setCanjeProgram(active ? effectiveCanjeProgram : group.available[0].id)}
+                    data-testid={`button-canje-${canjeGroupTestKey(group.id)}`}
                   >
-                    <strong>{label}</strong>
+                    <strong>{group.name}</strong>
                     <small>
-                      {group === "SIN_CANJE"
-                        ? "Solo la venta del Panetón"
-                        : group === "LECHE_CUSCO" || group === "CANJE_HUARAZ"
-                          ? versions.nuevaDetail
-                          : nuevaTradicionalAllowed
-                          ? "Nueva (desde 25/11) o Antigua"
-                          : "Versión antigua"}
+                      {single
+                        ? group.programs[0].detail
+                        : group.available.length > 1
+                          ? group.available.map((program) => program.versionName).join(" o ")
+                          : `Versión ${group.available[0].versionName.toLowerCase()}`}
                     </small>
                   </button>
                 );
@@ -14877,46 +15448,40 @@ function PromoterApp({
             )}
             {lecheBlockedByMinis && (
               <div className="notice" data-testid="notice-leche-sin-minis">
-                <strong>Canje Leche (Cusco)</strong>
-                <p>La leche solo aplica a planchas de Todinno, Costa o Pasqualino (mayor a 800 g). Esta venta no lleva leche.</p>
+                <strong>{programLabel(effectiveCanjeProgram)}</strong>
+                <p>Este canje solo aplica a planchas de Todinno, Costa o Pasqualino (mayor a 800 g). Esta venta no lleva canje.</p>
               </div>
             )}
-            {nuevaTradicionalAllowed && !sinCanjeChosen && !zoneCanje && (
-              <div className="canje-program-sub" role="radiogroup" aria-label="Escala" data-testid="canje-escala">
-                <span className="canje-program-sub-label">
-                  Escala {canjeGroup === "TRADICIONAL" ? "Tradicional" : canjeGroup === "SOLO_AVENA" ? "Solo Avena" : "Excepcional"}
-                </span>
-                {([
-                  ["nueva", "Nueva (desde 25/11)"],
-                  ["antigua", "Antigua"],
-                ] as const).map(([version, label]) => {
-                  const versions = CANJE_GROUP_VERSIONS[canjeGroup];
-                  const value = versions[version];
-                  const groupKey = canjeGroup.toLowerCase().replace("_", "-");
-                  return (
-                    <button
-                      key={version}
-                      type="button"
-                      role="radio"
-                      aria-checked={effectiveCanjeProgram === value}
-                      disabled={version === "nueva" && tacnaNuevaBlocked}
-                      className={`canje-program-option${effectiveCanjeProgram === value ? " is-active" : ""}`}
-                      onClick={() => setCanjeProgram(value)}
-                      data-testid={`button-canje-${groupKey}-${version}`}
-                    >
-                      <strong>{label}</strong>
-                      <small>
-                        {version === "nueva" && tacnaNuevaBlocked
-                          ? "Con Bateas: solo desde 4 planchas en Tacna"
-                          : version === "nueva"
-                            ? versions.nuevaDetail
-                            : versions.antiguaDetail}
-                      </small>
-                    </button>
-                  );
-                })}
-              </div>
-            )}
+            {(() => {
+              const group = canjeGroups.find((entry) => entry.id === canjeGroup);
+              if (!group || sinCanjeChosen || group.programs.length < 2 || group.available.length < 2) return null;
+              const groupKey = canjeGroupTestKey(group.id);
+              return (
+                <div className="canje-program-sub" role="radiogroup" aria-label="Escala" data-testid="canje-escala">
+                  <span className="canje-program-sub-label">Escala {group.name}</span>
+                  {group.available.map((program, index) => {
+                    const availability = programAvailability(program, programContext);
+                    const blocked = !availability.ok && availability.reason === "MINIMO";
+                    const versionKey = group.available.length === 2 ? (index === 0 ? "nueva" : "antigua") : `v${index + 1}`;
+                    return (
+                      <button
+                        key={program.id}
+                        type="button"
+                        role="radio"
+                        aria-checked={effectiveCanjeProgram === program.id}
+                        disabled={blocked}
+                        className={`canje-program-option${effectiveCanjeProgram === program.id ? " is-active" : ""}`}
+                        onClick={() => setCanjeProgram(program.id)}
+                        data-testid={`button-canje-${groupKey}-${versionKey}`}
+                      >
+                        <strong>{program.versionName}</strong>
+                        <small>{blocked && !availability.ok ? availability.message : program.detail}</small>
+                      </button>
+                    );
+                  })}
+                </div>
+              );
+            })()}
           </div>
         )}
         {punoWithoutCanje && (
@@ -15694,6 +16259,8 @@ function ClientApp({
 }
 
 export default function App() {
+  // Catálogo de dinámicas de canje: vuelve a pintar la app cuando se recarga.
+  useCanjeCatalog();
   clearTestDataOnce();
   clearCatalogDataOnce();
   keepAnalystUsersOnce();
