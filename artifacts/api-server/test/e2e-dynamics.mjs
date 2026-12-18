@@ -89,6 +89,7 @@ try {
   await pool.query("DELETE FROM warehouses WHERE id LIKE 'ALM-DY-%'");
   await pool.query("DELETE FROM sale_items WHERE sale_id LIKE 'VTA-DY-%'").catch(() => undefined);
   await pool.query("DELETE FROM sales WHERE id LIKE 'VTA-DY-%'");
+  await pool.query("DELETE FROM warehouse_movements WHERE data->>'referenceId' LIKE 'SALE:VTA-DY-%'");
   await pool.query("DELETE FROM redemption_rules WHERE data->>'program'='CANJE_TAZAS_AREQUIPA'");
   await pool.query("DELETE FROM canje_programs WHERE id='CANJE_TAZAS_AREQUIPA'");
   await pool.query("DELETE FROM canje_items WHERE id='TAZA_TODINNO'");
@@ -214,7 +215,50 @@ try {
   const inUse = await call("/app-storage/canje-items", { method: "POST", headers: analystHeaders, body: JSON.stringify({ item: { id: "TAZA_TODINNO", name: "Taza Todinno", status: "INACTIVO" } }) });
   assert(inUse.status === 400 && String(inUse.body.message).includes("Tazas"), "Se desactivó un producto usado por una dinámica activa.");
 
-  console.log("E2E DYNAMICS OK: catálogo -> permisos -> producto nuevo -> dinámica nueva -> stock y venta -> fuera de zona -> editar Leche -> Tradicional intacta");
+  // 11) Editar venta: cambiar la dinámica de canje (devuelve lo anterior al Almacén y descuenta lo nuevo).
+  await request("/app-storage/warehouses/ALM-DY-LIMA/recharge", { method: "POST", headers: adminHeaders, body: JSON.stringify({ initial: true, quantities: { AVENA: 50, SPAGHETTI: 20, BATEA: 1 } }) });
+  const exbRules = await rulesOf("EXCEPCIONAL_BATEAS");
+  const exbP1 = exbRules.find((rule) => Number(rule.min_quantity) === 1 && Number(rule.max_quantity) === 1 && rule.sale_mode === "PLANCHAS" && rule.accessory === "NINGUNO");
+  await request("/app-storage/sync", {
+    method: "POST",
+    body: JSON.stringify({ snapshot: { sales: [planchaSale("VTA-DY-EDIT-1", markets[1], clients[1], 1, {
+      canjeProgram: "EXCEPCIONAL_BATEAS", redemptionRuleId: exbP1.id, bonus: "1 Batea", redemptionItems: { BATEA: 1 },
+    })] } }),
+  });
+  let lima = await stockOf("ALM-DY-LIMA");
+  assert(Number(lima.BATEA) === 0 && Number(lima.AVENA) === 50, `Venta inicial: Batea ${lima.BATEA}, Avena ${lima.AVENA}.`);
+  const saleOf = async () => (await pool.query("SELECT data FROM sales WHERE id='VTA-DY-EDIT-1'")).rows[0].data;
+  const editSale = async (patch) =>
+    call("/app-storage/admin/sales/VTA-DY-EDIT-1", { method: "PUT", headers: adminHeaders, body: JSON.stringify({ sale: { ...(await saleOf()), ...patch } }) });
+  // a) Tradicional nueva -> Tradicional antigua (3 Avena + 1 Spaghetti)
+  let edited2 = await editSale({ canjeProgram: "TRADICIONAL", canjeEdited: true, bonus: "3 Avena + 1 Spaghetti", redemptionItems: { AVENA: 3, SPAGHETTI: 1 }, redemptionCount: 1 });
+  assert(edited2.ok, `Cambio a Tradicional antigua falló: ${JSON.stringify(edited2.body)}`);
+  lima = await stockOf("ALM-DY-LIMA");
+  let current = await saleOf();
+  assert(current.canjeProgram === "TRADICIONAL" && current.redemptionItems.AVENA === 3 && !current.redemptionItems.BATEA, `Venta tras cambio: ${JSON.stringify(current.redemptionItems)} ${current.canjeProgram}`);
+  assert(Number(lima.BATEA) === 1 && Number(lima.AVENA) === 47 && Number(lima.SPAGHETTI) === 19, `Almacén tras cambio: Batea ${lima.BATEA}, Avena ${lima.AVENA}, Spaghetti ${lima.SPAGHETTI}.`);
+  // b) -> Venta sin canjes: se quita el canje y vuelve todo al Almacén
+  edited2 = await editSale({ canjeProgram: "SIN_CANJE", canjeEdited: true, bonus: undefined, redemptionItems: undefined, redemptionCount: 0 });
+  assert(edited2.ok, `Cambio a Venta sin canjes falló: ${JSON.stringify(edited2.body)}`);
+  lima = await stockOf("ALM-DY-LIMA");
+  current = await saleOf();
+  assert(current.canjeProgram === "SIN_CANJE" && !current.bonus && !current.redemptionItems && current.noCanjeReason === "VENTA_SIN_CANJES", `Venta sin canjes: ${JSON.stringify({ p: current.canjeProgram, b: current.bonus, r: current.noCanjeReason })}`);
+  assert(Number(lima.AVENA) === 50 && Number(lima.SPAGHETTI) === 20 && Number(lima.BATEA) === 1, `Almacén tras quitar canje: Avena ${lima.AVENA}, Spaghetti ${lima.SPAGHETTI}, Batea ${lima.BATEA}.`);
+  // c) Venta sin canjes -> Excepcional antigua (2 Spaghetti)
+  edited2 = await editSale({ canjeProgram: "EXCEPCIONAL_ANTIGUA", canjeEdited: true, bonus: "2 Spaghetti", redemptionItems: { SPAGHETTI: 2 }, redemptionCount: 1 });
+  assert(edited2.ok, `Volver a dar canje falló: ${JSON.stringify(edited2.body)}`);
+  lima = await stockOf("ALM-DY-LIMA");
+  current = await saleOf();
+  assert(current.canjeProgram === "EXCEPCIONAL_ANTIGUA" && current.redemptionItems.SPAGHETTI === 2 && current.noCanjeReason === undefined && Number(lima.SPAGHETTI) === 18, `Excepcional antigua: ${JSON.stringify(current.redemptionItems)}, Spaghetti ${lima.SPAGHETTI}, motivo ${current.noCanjeReason}`);
+  // d) Sin stock suficiente: no se guarda
+  const noStock = await editSale({ canjeProgram: "TRADICIONAL", canjeEdited: true, bonus: "3 Avena + 1 Spaghetti + 1 Batea", redemptionItems: { AVENA: 3, SPAGHETTI: 1, BATEA: 5 }, redemptionCount: 1 });
+  assert(!noStock.ok && String(noStock.body.message).includes("Stock insuficiente"), `Se aceptó un canje sin stock: ${JSON.stringify(noStock.body)}`);
+  // e) Dinámica de otra zona: rechazada
+  const otherZone = await editSale({ canjeProgram: "LECHE_CUSCO", canjeEdited: true, bonus: "5 Leche", redemptionItems: { LECHE: 5 }, redemptionCount: 1 });
+  assert(!otherZone.ok && String(otherZone.body.message).includes("Cusco"), `Se aceptó Leche en Lima: ${JSON.stringify(otherZone.body)}`);
+  assert(Number((await stockOf("ALM-DY-LIMA")).SPAGHETTI) === 18 && (await saleOf()).canjeProgram === "EXCEPCIONAL_ANTIGUA", "Un cambio rechazado alteró la venta o el Almacén.");
+
+  console.log("E2E DYNAMICS OK: catálogo -> permisos -> producto nuevo -> dinámica nueva -> stock y venta -> fuera de zona -> editar Leche -> Tradicional intacta -> editar venta: cambiar dinámica / sin canjes / sin stock / otra zona");
 } finally {
   await pool.end().catch(() => undefined);
   server.kill("SIGTERM");
