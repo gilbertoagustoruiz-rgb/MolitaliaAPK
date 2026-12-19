@@ -4619,7 +4619,8 @@ router.get("/app-storage/operational-changes", async (req, res): Promise<void> =
   try {
     // Keep a conservative replay window: late commits remain visible even when
     // their updated_at was assigned before the transaction committed.
-    const replayMs = 10 * 60 * 1000;
+    // 3 min (antes 10): cada consulta reenviaba todo lo de los últimos 10 min aunque ya se hubiera recibido.
+    const replayMs = 3 * 60 * 1000;
     const reconcile = req.query.reconcile === "1";
     const boundary = await pool.query("SELECT clock_timestamp() AS cursor");
     // pg entrega un Date: convertirlo a texto antes perdía los milisegundos y dejaba

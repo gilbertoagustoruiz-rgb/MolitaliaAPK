@@ -5973,3 +5973,6 @@ select:focus-visible,
 @media (max-width: 720px) {
   .dyn-grid { grid-template-columns: minmax(110px, 1fr) repeat(auto-fit, minmax(64px, 1fr)) !important; }
 }
+
+/* Ventas (Admin): "Ver más" al final de la tabla */
+.sales-more { display: flex; align-items: center; justify-content: center; gap: 14px; padding: 14px; font-size: 13px; color: hsl(var(--muted)); }
