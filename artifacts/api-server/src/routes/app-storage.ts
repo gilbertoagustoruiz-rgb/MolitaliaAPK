@@ -3488,6 +3488,13 @@ router.post("/app-storage/canje-programs", async (req, res): Promise<void> => {
       "INSERT INTO canje_programs (id,data,updated_at) VALUES ($1,$2,now()) ON CONFLICT (id) DO UPDATE SET data=EXCLUDED.data, updated_at=now()",
       [program.id, { ...program, updatedBy: actor.id, updatedAt: new Date().toISOString() }],
     );
+    // El color es del grupo: las otras versiones (ej. Tradicional nueva / antigua) toman el mismo.
+    if (program.color)
+      for (const sibling of canjePrograms.filter((entry) => entry.groupId === program.groupId && entry.id !== program.id))
+        await client.query(
+          "INSERT INTO canje_programs (id,data,updated_at) VALUES ($1,$2,now()) ON CONFLICT (id) DO UPDATE SET data=canje_programs.data || jsonb_build_object('color',$3::text), updated_at=now()",
+          [sibling.id, { ...sibling, color: program.color }, program.color],
+        );
     await client.query("COMMIT");
     await refreshCanjeCatalog(true);
     bumpDataVersion();

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { ReactNode } from "react";
+import type { CSSProperties, ReactNode } from "react";
 import {
   DEFAULT_CANJE_ITEMS,
   DEFAULT_CANJE_PROGRAMS,
@@ -15,8 +15,10 @@ import {
   programConfigErrors,
   ruleProgramId,
   normalizeProgramConfig,
+  normalizeColor,
   normalizeProgramDef,
   programAllowedInLocation,
+  programColor,
   programAvailability,
   programConfigItemIds,
   resolveEffectiveProgram,
@@ -283,6 +285,19 @@ function programById(id: string | undefined | null): CanjeProgramDef | null {
 }
 function programLabel(id: string | undefined | null): string {
   return programById(id)?.name || String(id || "Tradicional");
+}
+/** Color de un grupo de dinámicas (el de su primera versión): botones del selector y etiquetas en ventas. */
+function groupColor(groupId: string | undefined | null): string {
+  const first = sortedPrograms(canjePrograms()).find((program) => program.groupId === groupId);
+  return programColor(first || (groupId ? { groupId, color: null } : null));
+}
+function programGroupColor(programId: string | undefined | null): string {
+  const program = programById(programId);
+  return program ? groupColor(program.groupId) : programColor(null);
+}
+/** Variables CSS del color de una dinámica (borde, fondo suave y texto). */
+function dynColorStyle(color: string): CSSProperties {
+  return { "--dyn": color, "--dyn-soft": `${color}1F`, "--dyn-line": `${color}73` } as CSSProperties;
 }
 /**
  * Falta en el almacén un producto propio de la dinámica (Batea, Mandil, Polo…) que su respaldo no usa:
@@ -6885,7 +6900,10 @@ function CanjeDynamicsModule({
               {visible.map((program) => (
                 <article className="module-table-row cols-6" key={program.id} data-testid={`dynamic-row-${program.id.toLowerCase()}`}>
                   <span>
-                    <strong>{program.name}</strong>
+                    <strong className="dyn-name" style={dynColorStyle(groupColor(program.groupId))}>
+                      <i className="dyn-dot" aria-hidden="true" />
+                      {program.name}
+                    </strong>
                     <small>
                       {program.groupName}
                       {program.versionName && program.versionName !== program.groupName ? ` · ${program.versionName}` : ""} · {program.id}
@@ -6956,6 +6974,19 @@ function CanjeDynamicsModule({
                     <option value={name} key={id} />
                   ))}
                 </datalist>
+              </Field>
+              <Field label="Color (botón y etiqueta en ventas)">
+                <span className="dyn-color-field">
+                  <input
+                    type="color"
+                    value={normalizeColor(draft.program.color) || programColor(draft.program)}
+                    onChange={(event) => updateProgram({ color: event.target.value.toUpperCase() })}
+                    data-testid="input-dynamic-color"
+                  />
+                  <span className="canje-program-option has-color is-active dyn-color-preview" style={dynColorStyle(normalizeColor(draft.program.color) || programColor(draft.program))}>
+                    <strong>{draft.program.groupName || draft.program.name || "Dinámica"}</strong>
+                  </span>
+                </span>
               </Field>
               <Field label="Versión (si el grupo tiene varias)">
                 <Input value={draft.program.versionName} onChange={(value) => updateProgram({ versionName: value })} placeholder="Ej. Nueva (desde 25/11)" />
@@ -13164,9 +13195,15 @@ function AnalystApp({
                               ? `${effectiveSaleRedemptionCount(sale) || 1} · ${effectiveSaleBonus(sale)}`
                               : "Sin canje"}
                           </small>
-                          {normalizeCanjeProgram(sale.canjeProgram) !== "TRADICIONAL" && (
-                            <small className="sales-canje-exc">{programLabel(normalizeCanjeProgram(sale.canjeProgram))}</small>
-                          )}
+                          {effectiveSaleBonus(sale) || normalizeCanjeProgram(sale.canjeProgram) === NO_CANJE_PROGRAM_ID ? (
+                            <small
+                              className="sales-canje-exc has-color"
+                              style={dynColorStyle(programGroupColor(normalizeCanjeProgram(sale.canjeProgram)))}
+                              data-testid={`sale-dynamic-${sale.id}`}
+                            >
+                              {programFullLabel(normalizeCanjeProgram(sale.canjeProgram))}
+                            </small>
+                          ) : null}
                         </span>
                         <span className="sales-evidence">
                           <PhotoThumbnail
@@ -15727,7 +15764,8 @@ function PromoterApp({
                     type="button"
                     role="radio"
                     aria-checked={active}
-                    className={`canje-program-option${active ? " is-active" : ""}`}
+                    className={`canje-program-option has-color${active ? " is-active" : ""}`}
+                    style={dynColorStyle(groupColor(group.id))}
                     onClick={() => setCanjeProgram(active ? effectiveCanjeProgram : group.available[0].id)}
                     data-testid={`button-canje-${canjeGroupTestKey(group.id)}`}
                   >
@@ -15773,7 +15811,8 @@ function PromoterApp({
                         role="radio"
                         aria-checked={effectiveCanjeProgram === program.id}
                         disabled={blocked}
-                        className={`canje-program-option${effectiveCanjeProgram === program.id ? " is-active" : ""}`}
+                        className={`canje-program-option has-color${effectiveCanjeProgram === program.id ? " is-active" : ""}`}
+                        style={dynColorStyle(groupColor(group.id))}
                         onClick={() => setCanjeProgram(program.id)}
                         data-testid={`button-canje-${groupKey}-${versionKey}`}
                       >
