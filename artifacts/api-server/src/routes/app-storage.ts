@@ -13,6 +13,9 @@ import { Router, type IRouter, type Request } from "express";
 import {
   DEFAULT_CANJE_ITEMS,
   DEFAULT_CANJE_PROGRAMS,
+  DEFAULT_PROGRAM_CONFIGS,
+  DEFAULT_PROGRAM_MARKET_NAMES,
+  marketNameMatches,
   DEFAULT_PROGRAM_ID,
   EMPTY_PROGRAM_CONFIG,
   NO_CANJE_PROGRAM_ID,
@@ -351,10 +354,48 @@ async function seedCanjeCatalog(client: QueryClient) {
       "INSERT INTO canje_items (id,data,updated_at) VALUES ($1,$2,now()) ON CONFLICT (id) DO NOTHING",
       [item.id, item],
     );
-  for (const program of DEFAULT_CANJE_PROGRAMS)
+  for (const program of DEFAULT_CANJE_PROGRAMS) {
+    // Dinámicas por mercado (Mandiles, Polos): al crearlas se buscan sus mercados por nombre; luego se editan en Dinámicas.
+    const marketNames = DEFAULT_PROGRAM_MARKET_NAMES[program.id];
+    const data = marketNames
+      ? { ...program, zones: { ...program.zones, markets: await marketIdsByName(client, marketNames) } }
+      : program;
+    const inserted = await client.query(
+      "INSERT INTO canje_programs (id,data,updated_at) VALUES ($1,$2,now()) ON CONFLICT (id) DO NOTHING RETURNING id",
+      [program.id, data],
+    );
+    if (inserted.rows.length && marketNames) await seedProgramRules(client, program);
+  }
+}
+/** Ids de los mercados activos cuyo nombre corresponde a alguno de estos nombres (ver marketNameMatches). */
+async function marketIdsByName(client: QueryClient, names: string[]): Promise<string[]> {
+  const result = await client.query("SELECT id,name,status,data FROM markets");
+  return result.rows
+    .filter((row) => {
+      const data = isRecord(row.data) ? row.data : {};
+      if (String(row.status ?? value(data, "status")) === "INACTIVO") return false;
+      return names.some((target) => marketNameMatches(row.name ?? data.name, target));
+    })
+    .map((row) => String(row.id));
+}
+/** Tabla Canjes de una dinámica de fábrica (solo si aún no tiene filas). */
+async function seedProgramRules(client: QueryClient, program: CanjeProgramDef) {
+  const existing = await client.query("SELECT 1 FROM redemption_rules WHERE data->>'program'=$1 LIMIT 1", [program.id]);
+  if (existing.rows.length) return;
+  const config = DEFAULT_PROGRAM_CONFIGS[program.id];
+  if (!config) return;
+  for (const rule of generateProgramRules(program, config, []))
     await client.query(
-      "INSERT INTO canje_programs (id,data,updated_at) VALUES ($1,$2,now()) ON CONFLICT (id) DO NOTHING",
-      [program.id, program],
+      `INSERT INTO redemption_rules
+        (id,code,name,sale_mode,quantity_basis,min_quantity,max_quantity,min_exclusive,
+         repeatable,step_quantity,eligible_skus,accessory,items,valid_from,valid_to,priority,status,data,updated_at)
+       VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,null,null,$14,'ACTIVO',$15,now())
+       ON CONFLICT (id) DO NOTHING`,
+      [
+        rule.id, rule.code, rule.name, rule.saleMode, rule.quantityBasis, rule.minQuantity, rule.maxQuantity, rule.minExclusive,
+        rule.repeatable, rule.stepQuantity, rule.eligibleSkus, rule.accessory, rule.items, rule.priority,
+        { program: program.id, description: rule.description, generated: true },
+      ],
     );
 }
 async function loadCanjeCatalog() {
@@ -419,6 +460,7 @@ function programLabel(id: string): string {
 function programFullLabel(id: string): string {
   const def = programById(id);
   if (!def) return id;
+  if (!def.versionName || def.versionName.toLowerCase() === def.groupName.toLowerCase()) return def.name;
   return def.groupName && def.versionName ? `${def.groupName} ${def.versionName.replace(/\s*\(.*\)\s*/g, "").toLowerCase()}` : def.name;
 }
 function programConfigOf(id: string): ProgramConfig {
@@ -441,16 +483,16 @@ async function saleLocationContext(client: QueryClient, marketData: StoredRecord
   let warehouse: StoredRecord | null = null;
   if (warehouseId || id) {
     const result = await client.query(
-      "SELECT name, location, data FROM warehouses WHERE id=$1 OR ($2 <> '' AND $2 = ANY(market_ids)) ORDER BY (id=$1) DESC LIMIT 1",
+      "SELECT name, location, market_ids, data FROM warehouses WHERE id=$1 OR ($2 <> '' AND $2 = ANY(market_ids)) ORDER BY (id=$1) DESC LIMIT 1",
       [warehouseId, id],
     );
     const row = result.rows[0] as StoredRecord | undefined;
     if (row) {
       const data = isRecord(row.data) ? row.data : {};
-      warehouse = { ...data, name: row.name ?? data.name, location: row.location };
+      warehouse = { ...data, name: row.name ?? data.name, location: row.location, marketIds: row.market_ids ?? data.marketIds };
     }
   }
-  return { warehouse, market: marketData || null };
+  return { warehouse, market: marketData ? { ...marketData, id: value(marketData, "id") || id } : id ? { id } : null };
 }
 /**
  * ¿La dinámica de la venta se puede usar aquí? (zona, vigencia, estado y mínimo de planchas por zona).
@@ -3383,8 +3425,10 @@ router.post("/app-storage/canje-programs", async (req, res): Promise<void> => {
   if (!program || !value(rawProgram, "name")) return void res.status(400).json({ message: "Escribe el nombre de la dinámica." });
   // "Venta sin canjes" sigue siendo sin canje: no se puede cambiar ese comportamiento.
   program.noCanje = Boolean(current?.noCanje);
-  if (program.zones.mode !== "ALL" && !program.zones.list.length)
-    return void res.status(400).json({ message: "Indica al menos una zona (ej. CUSCO)." });
+  if (program.zones.mode === "MARKETS" ? !program.zones.markets?.length : program.zones.mode !== "ALL" && !program.zones.list.length)
+    return void res.status(400).json({
+      message: program.zones.mode === "MARKETS" ? "Elige al menos un mercado." : "Indica al menos una zona (ej. CUSCO).",
+    });
   if (program.fallbackId && (program.fallbackId === program.id || !programById(program.fallbackId)))
     return void res.status(400).json({ message: "La dinámica de respaldo no es válida." });
   if (program.validFrom && program.validTo && program.validTo < program.validFrom)

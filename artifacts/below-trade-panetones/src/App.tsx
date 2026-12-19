@@ -284,10 +284,21 @@ function programById(id: string | undefined | null): CanjeProgramDef | null {
 function programLabel(id: string | undefined | null): string {
   return programById(id)?.name || String(id || "Tradicional");
 }
+/**
+ * Falta en el almacén un producto propio de la dinámica (Batea, Mandil, Polo…) que su respaldo no usa:
+ * se pasa sola al respaldo (ej. Tradicional nueva / Mandiles / Polos → Tradicional antigua).
+ */
+function missingItemFallback(programId: string, itemId: string): string | null {
+  const fallbackId = programById(programId)?.fallbackId;
+  if (!fallbackId || !programById(fallbackId)) return null;
+  const blocks = programConfigOf(fallbackId).blocks;
+  return Object.values(blocks).some((items) => (items[itemId] || 0) > 0) ? null : fallbackId;
+}
 /** "Tradicional antigua" / "Tradicional nueva": grupo + versión cuando la dinámica tiene versiones. */
 function programFullLabel(id: string | undefined | null): string {
   const def = programById(id);
   if (!def) return programLabel(id);
+  if (!def.versionName || def.versionName.toLowerCase() === def.groupName.toLowerCase()) return def.name;
   return def.groupName && def.versionName ? `${def.groupName} ${def.versionName.replace(/\s*\(.*\)\s*/g, "").toLowerCase()}` : def.name;
 }
 function programConfigOf(id: string | undefined | null): ProgramConfig {
@@ -6581,6 +6592,7 @@ type DynamicsDraft = {
   config: ProgramConfig;
   columns: string[];
   zonesText: string;
+  marketSearch: string;
 };
 function blankProgramDef(): CanjeProgramDef {
   return {
@@ -6601,8 +6613,14 @@ function blankProgramDef(): CanjeProgramDef {
     multiplier: true,
   };
 }
-function zonesSummary(program: CanjeProgramDef) {
+function zonesSummary(program: CanjeProgramDef, marketNames?: Map<string, string>) {
   if (program.zones.mode === "ALL") return "Todos los almacenes";
+  if (program.zones.mode === "MARKETS") {
+    const ids = program.zones.markets || [];
+    if (!ids.length) return "Sin mercados (no aparece en ninguna venta)";
+    const names = ids.map((id) => marketNames?.get(id) || id);
+    return `Solo ${ids.length} mercado${ids.length === 1 ? "" : "s"}: ${names.join(", ")}`;
+  }
   const list = program.zones.list.map(titleCaseZone).join(", ");
   return program.zones.mode === "ONLY" ? `Solo ${list}` : `Todos menos ${list}`;
 }
@@ -6685,10 +6703,13 @@ function CanjeItemsInputs({
 function CanjeDynamicsModule({
   user,
   notify,
+  markets = [],
 }: {
   user: AppUser;
   notify: (message: string, error?: boolean) => void;
+  markets?: Market[];
 }) {
+  const marketNames = new Map(markets.map((market) => [market.id, market.name]));
   useCanjeCatalog();
   const [rules, setRules] = useState<RedemptionRule[]>([]);
   const [draft, setDraft] = useState<DynamicsDraft | null>(null);
@@ -6717,14 +6738,14 @@ function CanjeDynamicsModule({
   const programs = sortedPrograms(canjePrograms());
   const names = canjeItemNames();
   const visible = programs.filter((program) =>
-    `${program.name} ${program.groupName} ${program.versionName} ${program.id} ${zonesSummary(program)}`
+    `${program.name} ${program.groupName} ${program.versionName} ${program.id} ${zonesSummary(program, marketNames)}`
       .toLowerCase()
       .includes(search.trim().toLowerCase()),
   );
   const groups = [...new Map(programs.map((program) => [program.groupId, program.groupName])).entries()];
 
   const openEditor = (program: CanjeProgramDef | null) => {
-    const base = program ? { ...program, zones: { ...program.zones, list: [...program.zones.list] }, minPlanchasByZone: [...(program.minPlanchasByZone || [])] } : blankProgramDef();
+    const base = program ? { ...program, zones: { ...program.zones, list: [...program.zones.list], markets: [...(program.zones.markets || [])] }, minPlanchasByZone: [...(program.minPlanchasByZone || [])] } : blankProgramDef();
     const config = program ? normalizeProgramConfig(programConfigOf(program.id)) : normalizeProgramConfig({});
     const used = programConfigItemIds(config).filter((id) => id !== "MANDIL" || !config.accessories.options.includes("MANDIL")).filter((id) => id !== "BATEA" || Object.values(config.blocks).some((items) => items.BATEA) || config.units.some((tier) => tier.items.BATEA) || !config.accessories.options.includes("BATEA"));
     setDraft({
@@ -6733,6 +6754,7 @@ function CanjeDynamicsModule({
       config,
       columns: used.length ? used : canjeCatalog.items.filter((item) => item.status === "ACTIVO").slice(0, 1).map((item) => item.id),
       zonesText: base.zones.list.join(", "),
+      marketSearch: "",
     });
   };
   const updateProgram = (patch: Partial<CanjeProgramDef>) => setDraft((current) => (current ? { ...current, program: { ...current.program, ...patch } } : current));
@@ -6743,7 +6765,11 @@ function CanjeDynamicsModule({
         ...draft.program,
         id: draft.isNew ? canjeCode(draft.program.name) || "NUEVA_DINAMICA" : draft.program.id,
         groupId: draft.program.groupId || canjeCode(draft.program.groupName || draft.program.name),
-        zones: { mode: draft.program.zones.mode, list: draft.zonesText.split(/[,;\n]/).map((zone) => zone.trim()).filter(Boolean) },
+        zones: {
+          mode: draft.program.zones.mode,
+          list: draft.zonesText.split(/[,;\n]/).map((zone) => zone.trim()).filter(Boolean),
+          markets: draft.program.zones.markets || [],
+        },
       }) as CanjeProgramDef | null)
     : null;
   const draftConfig = draft ? normalizeProgramConfig(draft.config) : null;
@@ -6851,7 +6877,7 @@ function CanjeDynamicsModule({
                     </small>
                   </span>
                   <span>
-                    <strong>{zonesSummary(program)}</strong>
+                    <strong>{zonesSummary(program, marketNames)}</strong>
                     {program.minPlanchasByZone?.length ? (
                       <small>
                         {program.minPlanchasByZone.map((entry) => `${titleCaseZone(entry.zone)}: desde ${entry.min} planchas`).join(" · ")}
@@ -6942,15 +6968,22 @@ function CanjeDynamicsModule({
                 label="Zonas"
                 value={draft.program.zones.mode}
                 onChange={(value) =>
-                  updateProgram({ zones: { mode: value === "ONLY" || value === "EXCEPT" ? value : "ALL", list: draft.program.zones.list } })
+                  updateProgram({
+                    zones: {
+                      mode: value === "ONLY" || value === "EXCEPT" || value === "MARKETS" ? value : "ALL",
+                      list: draft.program.zones.list,
+                      markets: draft.program.zones.markets || [],
+                    },
+                  })
                 }
                 items={[
                   { value: "ALL", label: "Todos los almacenes" },
                   { value: "ONLY", label: "Solo en estas zonas" },
                   { value: "EXCEPT", label: "Todos menos estas zonas" },
+                  { value: "MARKETS", label: "Solo en estos mercados" },
                 ]}
               />
-              {draft.program.zones.mode !== "ALL" && (
+              {(draft.program.zones.mode === "ONLY" || draft.program.zones.mode === "EXCEPT") && (
                 <Field label="Zonas (separadas por coma)">
                   <Input value={draft.zonesText} onChange={(value) => setDraft({ ...draft, zonesText: value })} placeholder="Ej. CUSCO, AREQUIPA" testId="input-dynamic-zones" />
                 </Field>
@@ -6971,6 +7004,49 @@ function CanjeDynamicsModule({
                   .map((program) => ({ value: program.id, label: program.name }))}
               />
             </div>
+            {draft.program.zones.mode === "MARKETS" && (() => {
+              const selected = new Set(draft.program.zones.markets || []);
+              const toggle = (marketId: string, on: boolean) => {
+                const next = new Set(selected);
+                if (on) next.add(marketId);
+                else next.delete(marketId);
+                updateProgram({ zones: { ...draft.program.zones, markets: [...next] } });
+              };
+              const query = normalizeLocationValue(draft.marketSearch);
+              const list = [...markets]
+                .filter((market) => market.status !== "INACTIVO" || selected.has(market.id))
+                .filter((market) => !query || normalizeLocationValue(`${market.name} ${market.district} ${market.province} ${market.department}`).includes(query))
+                .sort((a, b) => Number(selected.has(b.id)) - Number(selected.has(a.id)) || a.name.localeCompare(b.name));
+              return (
+                <div className="dyn-markets" data-testid="dynamic-markets">
+                  <span className="form-label">
+                    Mercados habilitados ({selected.size}) · sus almacenes podrán cargar los productos de esta dinámica
+                  </span>
+                  {selected.size > 0 && (
+                    <div className="dyn-market-chips">
+                      {[...selected].map((marketId) => (
+                        <button type="button" key={marketId} className="dyn-market-chip" onClick={() => toggle(marketId, false)} title="Quitar">
+                          {marketNames.get(marketId) || marketId} ×
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                  <Input value={draft.marketSearch} onChange={(value) => setDraft({ ...draft, marketSearch: value })} placeholder="Buscar mercado…" testId="input-dynamic-market-search" />
+                  <div className="dyn-market-list">
+                    {list.slice(0, 60).map((market) => (
+                      <label key={market.id} data-testid={`dynamic-market-${market.id}`}>
+                        <input type="checkbox" checked={selected.has(market.id)} onChange={(event) => toggle(market.id, event.target.checked)} />
+                        <span>
+                          {market.name}
+                          <small> · {[market.district, market.province].filter(Boolean).join(", ")}</small>
+                        </span>
+                      </label>
+                    ))}
+                    {list.length > 60 && <p className="form-hint">Escribe para buscar entre {list.length} mercados.</p>}
+                  </div>
+                </div>
+              );
+            })()}
             <p className="form-hint">
               La zona es una palabra que aparece en el departamento, provincia, distrito o nombre del almacén o mercado (ej. CUSCO, HUARAZ, TACNA).
               Juliaca y Puno siguen siempre sin canje.
@@ -12815,7 +12891,7 @@ function AnalystApp({
           </div>
         </section>
       )}
-      {tab === "dinamicas" && <CanjeDynamicsModule user={user} notify={notify} />}
+      {tab === "dinamicas" && <CanjeDynamicsModule user={user} notify={notify} markets={markets} />}
       {tab === "tabla-canjes" && (
         <RedemptionRulesModule
           user={user}
@@ -14378,11 +14454,11 @@ function PromoterApp({
   );
   // Versión Nueva sin Batea en el almacén: pasa sola a su versión Antigua (ej. Tradicional nueva → antigua).
   const bateaFallbackId =
-    !saleWithoutCanje && missingRedemption?.[0] === "BATEA" ? programById(effectiveCanjeProgram)?.fallbackId || null : null;
-  const [bateaFallbackNotice, setBateaFallbackNotice] = useState<{ from: string; to: string } | null>(null);
+    !saleWithoutCanje && missingRedemption && missingItemFallback(effectiveCanjeProgram, missingRedemption[0]);
+  const [bateaFallbackNotice, setBateaFallbackNotice] = useState<{ from: string; to: string; item: string } | null>(null);
   useEffect(() => {
     if (!bateaFallbackId) return;
-    setBateaFallbackNotice({ from: effectiveCanjeProgram, to: bateaFallbackId });
+    setBateaFallbackNotice({ from: effectiveCanjeProgram, to: bateaFallbackId, item: canjeItemNames()[missingRedemption?.[0] || ""] || "ese producto" });
     setCanjeProgram(bateaFallbackId);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [bateaFallbackId]);
@@ -15559,10 +15635,10 @@ function PromoterApp({
         )}
         {bateaFallbackNotice && effectiveCanjeProgram === bateaFallbackNotice.to && (
           <div className="notice" data-testid="notice-sin-batea-antigua">
-            <strong>Sin Batea en el almacén: se usa {programFullLabel(bateaFallbackNotice.to)}</strong>
+            <strong>Sin {bateaFallbackNotice.item} en el almacén: se usa {programFullLabel(bateaFallbackNotice.to)}</strong>
             <p>
-              {programFullLabel(bateaFallbackNotice.from)} lleva Batea y el almacén del mercado no tiene. El canje se calculó con la versión
-              Antigua.
+              {programFullLabel(bateaFallbackNotice.from)} lleva {bateaFallbackNotice.item} y el almacén del mercado no tiene. El canje se
+              calculó con {programFullLabel(bateaFallbackNotice.to)}.
             </p>
           </div>
         )}

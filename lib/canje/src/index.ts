@@ -41,7 +41,7 @@ export function canjeCode(text: unknown): string {
 }
 
 // ---------------------------------------------------------------- Dinámicas
-export type ZoneMode = "ALL" | "ONLY" | "EXCEPT";
+export type ZoneMode = "ALL" | "ONLY" | "EXCEPT" | "MARKETS";
 export type CanjeAccessory = "MANDIL" | "BATEA";
 export type CanjeProgramDef = {
   id: string;
@@ -58,8 +58,11 @@ export type CanjeProgramDef = {
   status: CanjeStatus;
   /** "Venta sin canjes": solo registra la venta del Panetón (no tiene tabla). */
   noCanje?: boolean;
-  /** Dónde se puede elegir: todos los almacenes, solo en estas zonas o en todas menos estas. */
-  zones: { mode: ZoneMode; list: string[] };
+  /**
+   * Dónde se puede elegir: todos los almacenes, solo en estas zonas, en todas menos estas,
+   * o solo en estos mercados (MARKETS: `markets` son ids de mercado; sus almacenes cargan el stock).
+   */
+  zones: { mode: ZoneMode; list: string[]; markets?: string[] };
   /** Vigencia por fecha de la venta (YYYY-MM-DD, hora de Lima). */
   validFrom?: string | null;
   validTo?: string | null;
@@ -78,6 +81,40 @@ export const DEFAULT_PROGRAM_ID = "TRADICIONAL";
 const NUEVA_DESDE = "2026-11-25";
 const TACNA_MIN = [{ zone: "TACNA", min: 4 }];
 const ALL_ZONES = { mode: "ALL" as const, list: [] as string[] };
+export const MANDILES_PROGRAM_ID = "MANDILES";
+export const POLOS_PROGRAM_ID = "POLOS";
+/**
+ * Dinámicas por mercado (dic. 2026): al crearlas se buscan sus mercados por nombre (sin la palabra "Mercado");
+ * luego se revisan y editan en Dinámicas.
+ */
+export const DEFAULT_PROGRAM_MARKET_NAMES: Record<string, string[]> = {
+  [MANDILES_PROGRAM_ID]: ["PRODUCTORES", "UNICACHI NORTE", "BELAUNDE", "HUAMANTANGA", "PRO", "3 REGIONES", "TRES REGIONES"],
+  [POLOS_PROGRAM_ID]: [
+    "UNICACHI SUR", "CIUDAD", "VILLA SUR", "LA PARADA", "ARRIOLA",
+    "UNION BAYOBAR", "UNION BAYOVAR", "VALLE SAGRADO", "EL BOSQUE", "BOSQUE",
+  ],
+};
+/**
+ * ¿El nombre del mercado corresponde a este nombre? Se quitan tildes, símbolos y la palabra "Mercado".
+ * Nombres de una palabra (ej. PRO, CIUDAD): el nombre debe ser exactamente ese.
+ * Nombres de varias palabras (ej. UNICACHI NORTE): basta con que aparezcan como palabras completas.
+ */
+export function marketNameMatches(marketName: unknown, target: string): boolean {
+  const clean = (text: unknown) =>
+    String(text ?? "")
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .toUpperCase()
+      .replace(/[^A-Z0-9]+/g, " ")
+      .replace(/\b(MERCADO|MDO|MCDO|MERC)\b/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+  const name = clean(marketName);
+  const wanted = clean(target);
+  if (!name || !wanted) return false;
+  if (!wanted.includes(" ")) return name === wanted;
+  return ` ${name} `.includes(` ${wanted} `);
+}
 
 export const DEFAULT_CANJE_PROGRAMS: CanjeProgramDef[] = [
   {
@@ -122,6 +159,16 @@ export const DEFAULT_CANJE_PROGRAMS: CanjeProgramDef[] = [
     zones: { mode: "ONLY", list: ["HUARAZ"] }, validFrom: null, validTo: null, fallbackId: "EXCEPCIONAL_BATEAS", multiplier: true,
   },
   {
+    id: MANDILES_PROGRAM_ID, name: "Mandiles", groupId: MANDILES_PROGRAM_ID, groupName: "Mandiles",
+    versionName: "Mandiles", detail: "Avena + Spaghetti + Mandil (desde 4)", order: 15, status: "ACTIVO",
+    zones: { mode: "MARKETS", list: [], markets: [] }, validFrom: null, validTo: null, fallbackId: "TRADICIONAL", multiplier: true,
+  },
+  {
+    id: POLOS_PROGRAM_ID, name: "Polos", groupId: POLOS_PROGRAM_ID, groupName: "Polos",
+    versionName: "Polos", detail: "Polo Todinno (desde 4) + Avena y Spaghetti", order: 16, status: "ACTIVO",
+    zones: { mode: "MARKETS", list: [], markets: [] }, validFrom: null, validTo: null, fallbackId: "TRADICIONAL", multiplier: true,
+  },
+  {
     id: NO_CANJE_PROGRAM_ID, name: "Venta sin canjes", groupId: NO_CANJE_PROGRAM_ID, groupName: "Venta sin canjes",
     versionName: "Sin canjes", detail: "Solo la venta del Panetón", order: 90, status: "ACTIVO", noCanje: true,
     zones: ALL_ZONES, validFrom: null, validTo: null, fallbackId: null, multiplier: false,
@@ -139,9 +186,13 @@ export function normalizeProgramDef(raw: unknown, fallback?: Partial<CanjeProgra
     const valueRaw = source[key] ?? fallback?.[key];
     return valueRaw === null || valueRaw === undefined ? def : String(valueRaw).trim();
   };
-  const zonesRaw = (source.zones ?? fallback?.zones) as { mode?: unknown; list?: unknown } | undefined;
-  const zoneMode: ZoneMode = zonesRaw?.mode === "ONLY" || zonesRaw?.mode === "EXCEPT" ? zonesRaw.mode : "ALL";
+  const zonesRaw = (source.zones ?? fallback?.zones) as { mode?: unknown; list?: unknown; markets?: unknown } | undefined;
+  const zoneMode: ZoneMode =
+    zonesRaw?.mode === "ONLY" || zonesRaw?.mode === "EXCEPT" || zonesRaw?.mode === "MARKETS" ? zonesRaw.mode : "ALL";
   const zoneList = Array.isArray(zonesRaw?.list) ? zonesRaw!.list.map((zone) => normalizeZoneText(zone)).filter(Boolean) : [];
+  const zoneMarkets = Array.isArray(zonesRaw?.markets)
+    ? [...new Set(zonesRaw!.markets.map((marketId) => String(marketId ?? "").trim()).filter(Boolean))]
+    : [];
   const minRaw = (source.minPlanchasByZone ?? fallback?.minPlanchasByZone) as unknown;
   const minPlanchasByZone = Array.isArray(minRaw)
     ? minRaw
@@ -166,7 +217,10 @@ export function normalizeProgramDef(raw: unknown, fallback?: Partial<CanjeProgra
     order: Number.isFinite(Number(source.order ?? fallback?.order)) ? Number(source.order ?? fallback?.order) : 100,
     status: str("status") === "INACTIVO" ? "INACTIVO" : "ACTIVO",
     noCanje: Boolean(source.noCanje ?? fallback?.noCanje),
-    zones: { mode: zoneMode, list: zoneMode === "ALL" ? [] : zoneList },
+    zones:
+      zoneMode === "MARKETS"
+        ? { mode: zoneMode, list: [], markets: zoneMarkets }
+        : { mode: zoneMode, list: zoneMode === "ALL" ? [] : zoneList },
     validFrom: date("validFrom"),
     validTo: date("validTo"),
     fallbackId: canjeCode(str("fallbackId")) || null,
@@ -178,6 +232,10 @@ export function normalizeProgramDef(raw: unknown, fallback?: Partial<CanjeProgra
 
 // ---------------------------------------------------------------- Zonas y vigencia
 export type LocationLike = {
+  /** Id del mercado (zona por mercados). */
+  id?: unknown;
+  /** Mercados de un almacén (zona por mercados). */
+  marketIds?: unknown;
   name?: unknown;
   department?: unknown;
   province?: unknown;
@@ -205,8 +263,16 @@ export function locationMatchesZone(location: LocationLike, zone: string): boole
 export function saleMatchesZone(zone: string, warehouse: LocationLike, market: LocationLike): boolean {
   return locationMatchesZone(warehouse, zone) || locationMatchesZone(market, zone);
 }
+/** Mercados habilitados: el mercado de la venta; sin mercado, algún mercado del almacén. */
+function marketsMatch(markets: string[], warehouse: LocationLike, market: LocationLike): boolean {
+  const marketId = market?.id ? String(market.id) : "";
+  if (marketId) return markets.includes(marketId);
+  const warehouseMarkets = Array.isArray(warehouse?.marketIds) ? warehouse!.marketIds.map(String) : [];
+  return warehouseMarkets.some((id) => markets.includes(id));
+}
 export function programAllowedInLocation(program: CanjeProgramDef, warehouse: LocationLike, market: LocationLike): boolean {
   if (program.zones.mode === "ALL") return true;
+  if (program.zones.mode === "MARKETS") return marketsMatch(program.zones.markets || [], warehouse, market);
   const inZone = program.zones.list.some((zone) => saleMatchesZone(zone, warehouse, market));
   return program.zones.mode === "ONLY" ? inZone : !inZone;
 }
@@ -244,7 +310,9 @@ export function programAvailability(program: CanjeProgramDef, context: ProgramCo
       ok: false,
       reason: "ZONA",
       message:
-        program.zones.mode === "ONLY"
+        program.zones.mode === "MARKETS"
+          ? `${program.name} solo se puede usar en sus mercados habilitados.`
+          : program.zones.mode === "ONLY"
           ? `${program.name} solo se puede usar en ${program.zones.list.map(titleCase).join(", ")}.`
           : `${program.name} no se puede usar en ${program.zones.list.map(titleCase).join(", ")}.`,
     };
@@ -658,6 +726,16 @@ export const DEFAULT_PROGRAM_CONFIGS: Record<string, ProgramConfig> = {
       { min: 3, max: 5, perUnit: false, items: { TODINNITO_CANJE: 2 } },
     ],
     minis: { half: { TODINNITO_CANJE: 1 }, full: { TODINNITO_CANJE: 2 } },
+  },
+  // Canjes dic. (Mandiles): 1 = 3 Avena + 1 Spaghetti · 4 = 6 + 2 + 1 Mandil · 10 = 18 + 5 + 3 Mandil · 80 = 144 + 94 + 6 Mandil.
+  MANDILES: {
+    blocks: { "1": { AVENA: 3, SPAGHETTI: 1 }, "4": { AVENA: 6, MANDIL: 1, SPAGHETTI: 2 }, "10": { AVENA: 18, MANDIL: 3, SPAGHETTI: 5 }, "80": { AVENA: 144, MANDIL: 6, SPAGHETTI: 94 } },
+    accessories: NO_ACCESSORIES, units: UNITS_AVENA, minis: { half: { AVENA: 2 }, full: { AVENA: 4 } },
+  },
+  // Canjes dic. (Polos): 1 = 3 Avena + 1 Spaghetti · 4 = 1 Polo · 10 = 6 Spaghetti + 2 Polo · 80 = 120 Avena + 80 Spaghetti + 6 Polo.
+  POLOS: {
+    blocks: { "1": { AVENA: 3, SPAGHETTI: 1 }, "4": { POLO: 1 }, "10": { POLO: 2, SPAGHETTI: 6 }, "80": { AVENA: 120, POLO: 6, SPAGHETTI: 80 } },
+    accessories: NO_ACCESSORIES, units: UNITS_AVENA, minis: { half: { AVENA: 2 }, full: { AVENA: 4 } },
   },
   SIN_CANJE: EMPTY_PROGRAM_CONFIG,
 };
