@@ -74,7 +74,36 @@ export type CanjeProgramDef = {
   onlyLargePanetones?: boolean;
   /** Permite el multiplicador x2–x4 desde 80 planchas. */
   multiplier: boolean;
+  /** Color del botón y de la etiqueta en ventas (#RRGGBB). Las versiones de un grupo usan el del grupo. */
+  color?: string | null;
 };
+/** Colores de fábrica por grupo (Tradicional azul, Solo Avena ámbar, Excepcional morado…). */
+export const DEFAULT_GROUP_COLORS: Record<string, string> = {
+  TRADICIONAL: "#2F6FDE",
+  SOLO_AVENA: "#C98A12",
+  EXCEPCIONAL: "#8B5CF6",
+  LECHE_CUSCO: "#0E9FB5",
+  CANJE_HUARAZ: "#16A34A",
+  MANDILES: "#DB2777",
+  POLOS: "#E0462F",
+  SIN_CANJE: "#6B7280",
+};
+/** Colores para dinámicas nuevas (se elige uno que no use otro grupo). */
+export const EXTRA_PROGRAM_COLORS = ["#0F766E", "#B45309", "#7C3AED", "#BE123C", "#4D7C0F", "#1D4ED8", "#A21CAF", "#0369A1"];
+export function normalizeColor(raw: unknown): string | null {
+  const text = String(raw ?? "").trim();
+  return /^#[0-9a-fA-F]{6}$/.test(text) ? text.toUpperCase() : null;
+}
+/** Color de una dinámica: el suyo, el de su grupo de fábrica o uno estable según el grupo. */
+export function programColor(program: Pick<CanjeProgramDef, "groupId" | "color"> | null | undefined): string {
+  if (!program) return DEFAULT_GROUP_COLORS.TRADICIONAL;
+  const own = normalizeColor(program.color);
+  if (own) return own;
+  if (DEFAULT_GROUP_COLORS[program.groupId]) return DEFAULT_GROUP_COLORS[program.groupId];
+  let hash = 0;
+  for (const char of program.groupId) hash = (hash * 31 + char.charCodeAt(0)) >>> 0;
+  return EXTRA_PROGRAM_COLORS[hash % EXTRA_PROGRAM_COLORS.length];
+}
 
 export const NO_CANJE_PROGRAM_ID = "SIN_CANJE";
 export const DEFAULT_PROGRAM_ID = "TRADICIONAL";
@@ -227,6 +256,7 @@ export function normalizeProgramDef(raw: unknown, fallback?: Partial<CanjeProgra
     minPlanchasByZone,
     onlyLargePanetones: Boolean(source.onlyLargePanetones ?? fallback?.onlyLargePanetones),
     multiplier: (source.multiplier ?? fallback?.multiplier) === undefined ? true : Boolean(source.multiplier ?? fallback?.multiplier),
+    color: normalizeColor(source.color) ?? normalizeColor(fallback?.color) ?? null,
   };
 }
 

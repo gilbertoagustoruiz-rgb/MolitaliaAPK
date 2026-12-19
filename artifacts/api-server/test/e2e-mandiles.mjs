@@ -198,6 +198,14 @@ try {
   result = await sync(planchaSale("VTA-MD-8", marketList[7], clients[2], 4, { canjeProgram: "MANDILES", redemptionRuleId: rule(4), bonus: "6 Avena + 2 Spaghetti + 1 Mandil", redemptionItems: { AVENA: 6, SPAGHETTI: 2, MANDIL: 1 } }));
   assert(!result.ok && /mercados habilitados/.test(String(result.body.message)), `Mandiles en Unicachi Sur: ${JSON.stringify(result.body)}`);
 
+  // 7) Color: al cambiar el de Tradicional antigua, Tradicional nueva (mismo grupo) toma el mismo.
+  const latest = await request("/app-storage/canje-catalog");
+  const trad = latest.programs.find((program) => program.id === "TRADICIONAL");
+  const colored = await request("/app-storage/canje-programs", { method: "POST", headers: analystHeaders, body: JSON.stringify({ program: { ...trad, color: "#12ab34" }, config: latest.configs.TRADICIONAL }) });
+  const colorOf = (id) => colored.programs.find((program) => program.id === id).color;
+  assert(colorOf("TRADICIONAL") === "#12AB34" && colorOf("EXCEPCIONAL_BATEAS") === "#12AB34", `Color de grupo: ${colorOf("TRADICIONAL")} / ${colorOf("EXCEPCIONAL_BATEAS")}`);
+  assert(colorOf("POLOS") === null, "Polos tomó un color que no era suyo");
+
   console.log("E2E MANDILES OK: mercados por nombre -> tabla -> Mandil obligatorio -> descuento -> fuera de sus mercados rechazada -> editar mercados · POLOS OK: mercados por nombre -> Polo obligatorio -> descuento");
 } finally {
   await pool.end().catch(() => undefined);
