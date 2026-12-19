@@ -1375,6 +1375,17 @@ function applyOperationalFeed<T extends { id: string; status?: string }>(
 ) {
   const isLocalPending = (item: T) => Boolean(item.status) && item.status !== "SINCRONIZADA";
   const currentById = new Map(current.map((item) => [item.id, item]));
+  // Sin cambios (lo normal en cada consulta): se devuelve la misma lista, sin reordenar ni
+  // comparar miles de registros completos.
+  if (!full) {
+    const changed =
+      [...removed].some((id) => currentById.has(id)) ||
+      incoming.some((cloudItem) => {
+        const localItem = currentById.get(cloudItem.id);
+        return !localItem || JSON.stringify(localItem) !== JSON.stringify(cloudItem);
+      });
+    if (!changed) return current;
+  }
   const next = new Map<string, T>();
   current.forEach((item) => {
     if (!full || isLocalPending(item)) next.set(item.id, item);
@@ -2076,11 +2087,15 @@ function sessionAdminKey(user: AppUser) {
     ""
   );
 }
+// Formateadores creados una sola vez: toLocaleString con opciones crea uno nuevo en cada llamada
+// y con miles de ventas era lo que más tiempo tomaba al dibujar las tablas.
+const SALES_PAGE_SIZE = 100;
+const DATE_TIME_FORMAT = new Intl.DateTimeFormat("es-PE", { dateStyle: "short", timeStyle: "short" });
+const SOLES_FORMAT = new Intl.NumberFormat("es-PE", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const KILOS_FORMAT = new Intl.NumberFormat("es-PE", { minimumFractionDigits: 3, maximumFractionDigits: 3 });
 function formatDate(value: string) {
-  return new Date(value).toLocaleString("es-PE", {
-    dateStyle: "short",
-    timeStyle: "short",
-  });
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? "Invalid Date" : DATE_TIME_FORMAT.format(date);
 }
 function sortNewestByDate<T extends { id: string; date: string }>(items: T[]) {
   return [...items].sort(
@@ -2090,10 +2105,10 @@ function sortNewestByDate<T extends { id: string; date: string }>(items: T[]) {
   );
 }
 function formatSoles(value: number | undefined) {
-  return `S/ ${Number(value ?? 0).toLocaleString("es-PE", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  return `S/ ${SOLES_FORMAT.format(Number(value ?? 0))}`;
 }
 function formatKilos(value: number | undefined) {
-  return `${Number(value ?? 0).toLocaleString("es-PE", { minimumFractionDigits: 3, maximumFractionDigits: 3 })} kg`;
+  return `${KILOS_FORMAT.format(Number(value ?? 0))} kg`;
 }
 function catalogProductForLegacyBrand(
   brand: string,
@@ -10813,9 +10828,7 @@ function AnalystApp({
   const activeMarkets = markets.filter((market) => market.status === "ACTIVO");
   const canManageCatalogs = user.role === "ANALISTA" || user.role === "ADMIN";
   const visibleUsers = users.filter((current) => !isArchivedUser(current));
-  const marketMap = Object.fromEntries(
-    markets.map((market) => [market.id, market]),
-  );
+  const marketMap = useMemo(() => Object.fromEntries(markets.map((market) => [market.id, market])), [markets]);
   const marketAssignmentSummary = useMemo(
     () =>
       Object.fromEntries(
@@ -12257,7 +12270,8 @@ function AnalystApp({
         : "No aplica",
     ]),
   );
-  const searchedAttendance = orderedAttendance.filter((item) => {
+  // Marcaciones: solo con su pestaña abierta y cuando cambian los datos o el filtro.
+  const searchedAttendance = useMemo(() => tab !== "marcaciones" ? [] as typeof orderedAttendance : orderedAttendance.filter((item) => {
     if (!matchesCascade(attendanceCascade, item, marketMap)) return false;
     const promoter = users.find((x) => x.id === item.promoterId);
     const market = marketMap[item.marketId];
@@ -12276,8 +12290,8 @@ function AnalystApp({
       item.status,
       item.photo,
     ]);
-  });
-  const searchedClosures = automaticClosures.filter((item) =>
+  }), [tab, orderedAttendance, attendanceCascade, attendanceSearch, marketMap, users, clients]);
+  const searchedClosures = useMemo(() => tab !== "marcaciones" ? [] as typeof automaticClosures : automaticClosures.filter((item) =>
     matchesCascade(attendanceCascade, item, marketMap) &&
     matchesTableSearch(attendanceSearch, [
       item.id,
@@ -12291,20 +12305,34 @@ function AnalystApp({
       item.evidence || "Cierre automático",
       "AUTOMÁTICO",
     ]),
-  );
-  const filteredAdminSales = sales.filter((sale) => {
-    if (!matchesCascade(salesCascade, sale, marketMap)) return false;
-    const promoter = users.find((item) => item.id === sale.promoterId);
-    const client = clients.find((item) => item.id === sale.clientId);
-    const market = marketMap[sale.marketId];
-    const products = saleExportBreakdown(sale, productPrices)
-      .map((item) => item.label)
-      .join(" ");
-    return `${sale.id} ${client?.name || ""} ${market?.name || ""} ${promoter?.name || ""} ${promoter?.dni || ""} ${products} ${sale.mode} ${sale.bonus || ""}`
-      .toLowerCase()
-      .includes(salesQuery.trim().toLowerCase());
-  });
-  const adminCanjes: AdminCanje[] = [
+  ), [tab, automaticClosures, attendanceCascade, attendanceSearch, marketMap, users, clients]);
+  // Ventas: se calcula solo con la pestaña Ventas abierta y solo cuando cambian los datos o el filtro
+  // (antes se recorrían todas las ventas en cada redibujo de cualquier pestaña).
+  const filteredAdminSales = useMemo(() => {
+    if (tab !== "ventas") return [] as Sale[];
+    const query = salesQuery.trim().toLowerCase();
+    const usersById = new Map(users.map((item) => [item.id, item]));
+    const clientsById = new Map(clients.map((item) => [item.id, item]));
+    return sales.filter((sale) => {
+      if (!matchesCascade(salesCascade, sale, marketMap)) return false;
+      if (!query) return true;
+      const promoter = usersById.get(sale.promoterId);
+      const client = clientsById.get(sale.clientId);
+      const market = marketMap[sale.marketId];
+      const products = saleExportBreakdown(sale, productPrices)
+        .map((item) => item.label)
+        .join(" ");
+      return `${sale.id} ${client?.name || ""} ${market?.name || ""} ${promoter?.name || ""} ${promoter?.dni || ""} ${products} ${sale.mode} ${sale.bonus || ""}`
+        .toLowerCase()
+        .includes(query);
+    });
+  }, [tab, sales, users, clients, marketMap, productPrices, salesCascade, salesQuery]);
+  // La tabla dibuja de a 100 ventas ("Ver más"): antes dibujaba las ~10 mil con sus fotos.
+  const [salesShown, setSalesShown] = useState(SALES_PAGE_SIZE);
+  const [attendanceShown, setAttendanceShown] = useState(SALES_PAGE_SIZE);
+  useEffect(() => setAttendanceShown(SALES_PAGE_SIZE), [attendanceSearch, attendanceCascade, tab]);
+  useEffect(() => setSalesShown(SALES_PAGE_SIZE), [salesQuery, salesCascade, tab]);
+  const adminCanjes: AdminCanje[] = useMemo(() => tab !== "canjes" ? [] : [
     ...sales
       .filter((sale) => Boolean(effectiveSaleBonus(sale)))
       .map((sale) => ({
@@ -12326,10 +12354,16 @@ function AnalystApp({
         canjeId: `CAN-${sale.id}`,
         sale,
       })),
-  ];
-  const tastingConsumptions = movements
-    .filter((movement) => movement.kind === "DEGUSTACION")
-    .sort((a, b) => b.date.localeCompare(a.date) || b.id.localeCompare(a.id));
+  ], [tab, sales, users]);
+  const tastingConsumptions = useMemo(
+    () =>
+      tab !== "degustacion"
+        ? []
+        : movements
+            .filter((movement) => movement.kind === "DEGUSTACION")
+            .sort((a, b) => b.date.localeCompare(a.date) || b.id.localeCompare(a.id)),
+    [tab, movements],
+  );
   const pendingTradeCount = tradeApprovals.filter((item) => item.status === "PENDIENTE").length;
   const tabs = [
     ["inicio", "Resumen"],
@@ -13064,7 +13098,7 @@ function AnalystApp({
                     <span>Fecha y hora</span>
                     <span>Acciones</span>
                   </div>
-                  {filteredAdminSales.map((sale) => {
+                  {filteredAdminSales.slice(0, salesShown).map((sale) => {
                     const promoter = users.find(
                       (item) => item.id === sale.promoterId,
                     );
@@ -13172,6 +13206,16 @@ function AnalystApp({
                     );
                   })}
                 </div>
+                {filteredAdminSales.length > salesShown && (
+                  <div className="sales-more">
+                    <span>
+                      Mostrando {salesShown.toLocaleString("es-PE")} de {filteredAdminSales.length.toLocaleString("es-PE")} ventas
+                    </span>
+                    <Btn variant="outline" onClick={() => setSalesShown((current) => current + SALES_PAGE_SIZE)} testId="button-sales-more">
+                      Ver {Math.min(SALES_PAGE_SIZE, filteredAdminSales.length - salesShown)} más
+                    </Btn>
+                  </div>
+                )}
               </div>
             ) : (
               <Empty
@@ -13233,7 +13277,7 @@ function AnalystApp({
                       <span>Estado</span>
                       <span>Acciones</span>
                     </div>
-                    {searchedAttendance.map((item) => {
+                    {searchedAttendance.slice(0, attendanceShown).map((item) => {
                       const promoter = users.find(
                         (user) => user.id === item.promoterId,
                       );
@@ -13310,6 +13354,16 @@ function AnalystApp({
                       );
                     })}
                   </div>
+                  {searchedAttendance.length > attendanceShown && (
+                    <div className="sales-more">
+                      <span>
+                        Mostrando {attendanceShown.toLocaleString("es-PE")} de {searchedAttendance.length.toLocaleString("es-PE")} marcaciones
+                      </span>
+                      <Btn variant="outline" onClick={() => setAttendanceShown((current) => current + SALES_PAGE_SIZE)} testId="button-attendance-more">
+                        Ver {Math.min(SALES_PAGE_SIZE, searchedAttendance.length - attendanceShown)} más
+                      </Btn>
+                    </div>
+                  )}
                 </div>
               ) : (
                 <Empty
@@ -13876,14 +13930,26 @@ function PromoterApp({
     context: PhotoUploadContext,
   ) => void;
 }) {
+  // Reloj de la jornada: se muestra por minutos, así que se actualiza al cambiar el minuto
+  // (antes cada segundo, lo que redibujaba toda la app del promotor 60 veces por minuto).
   const [attendanceClock, setAttendanceClock] = useState(() => new Date());
   useEffect(() => {
+    let interval: number | undefined;
     const refresh = () => setAttendanceClock(new Date());
-    const timer = window.setInterval(refresh, 1000);
+    const first = window.setTimeout(() => {
+      refresh();
+      interval = window.setInterval(refresh, 60_000);
+    }, 60_000 - (Date.now() % 60_000) + 50);
+    const onVisible = () => {
+      if (document.visibilityState === "visible") refresh();
+    };
     window.addEventListener("focus", refresh);
+    document.addEventListener("visibilitychange", onVisible);
     return () => {
-      window.clearInterval(timer);
+      window.clearTimeout(first);
+      if (interval) window.clearInterval(interval);
       window.removeEventListener("focus", refresh);
+      document.removeEventListener("visibilitychange", onVisible);
     };
   }, []);
   const [savingAdminSale, setSavingAdminSale] = useState(false);
@@ -16910,7 +16976,7 @@ export default function App() {
         setSales((current) => {
           const removed = new Set(payload.deleted?.sales || []);
           const next = applyOperationalFeed(current, cloudSales, removed, reconcile, saleFreshness, sortSalesNewest);
-          if (JSON.stringify(next) === JSON.stringify(current)) return current;
+          if (next === current || (reconcile && JSON.stringify(next) === JSON.stringify(current))) return current;
           writeStore("bt-sales", next);
           return next;
         });
@@ -16918,7 +16984,7 @@ export default function App() {
           setAttendance((current) => {
             const removed = new Set(payload.deleted?.attendance || []);
             const next = applyOperationalFeed(current, cloudAttendance, removed, reconcile, attendanceFreshness, sortNewestByDate);
-            if (JSON.stringify(next) === JSON.stringify(current)) return current;
+            if (next === current || (reconcile && JSON.stringify(next) === JSON.stringify(current))) return current;
             writeStore("bt-attendance", next);
             return next;
           });
@@ -16926,7 +16992,7 @@ export default function App() {
         setMovements((current) => {
           const removed = new Set(payload.deleted?.movements || []);
           const next = applyOperationalFeed(current, cloudMovements, removed, reconcile, movementFreshness, sortNewestByDate);
-          if (JSON.stringify(next) === JSON.stringify(current)) return current;
+          if (next === current || (reconcile && JSON.stringify(next) === JSON.stringify(current))) return current;
           writeStore("bt-inventory-movements", next);
           return next;
         });
@@ -16946,7 +17012,8 @@ export default function App() {
     };
 
     void refreshOperationalSnapshot();
-    const interval = window.setInterval(refreshOperationalSnapshot, 30_000);
+    // Cada 60 s (antes 30 s) mientras la pestaña está visible; al volver a ella se consulta al instante.
+    const interval = window.setInterval(refreshOperationalSnapshot, 60_000);
     window.addEventListener("focus", onFocus);
     window.addEventListener("online", onFocus);
     document.addEventListener("visibilitychange", onVisibility);
