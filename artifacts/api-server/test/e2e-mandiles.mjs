@@ -219,6 +219,22 @@ try {
   result = await sync(planchaSale("VTA-MD-8", marketList[7], clients[2], 4, { canjeProgram: "MANDILES", redemptionRuleId: rule(4), bonus: "6 Avena + 2 Spaghetti + 1 Mandil", redemptionItems: { AVENA: 6, SPAGHETTI: 2, MANDIL: 1 } }));
   assert(!result.ok && /mercados habilitados/.test(String(result.body.message)), `Mandiles en Unicachi Sur: ${JSON.stringify(result.body)}`);
 
+  // 6b) Stock inicial: agregar Polo no registra ajustes en los demás productos, aunque no se envíen.
+  const beforeInitial = await stockOf("ALM-MD-A");
+  await request("/app-storage/warehouses/ALM-MD-A/initial-stock", {
+    method: "PUT",
+    headers: adminHeaders,
+    body: JSON.stringify({ quantities: { POLO: 10 }, note: "Ingreso de Polos" }),
+  });
+  const afterInitial = await stockOf("ALM-MD-A");
+  // "Modificar stock inicial" registra la corrección (no cambia el saldo actual); los demás productos no reciben ajustes.
+  for (const itemId of ["AVENA", "SPAGHETTI", "MANDIL", "BATEA"])
+    assert(Number(afterInitial[itemId] || 0) === Number(beforeInitial[itemId] || 0), `Stock inicial movió ${itemId}: ${JSON.stringify(beforeInitial)} -> ${JSON.stringify(afterInitial)}`);
+  const initialNow = await request("/app-storage/warehouses/ALM-MD-A/initial-stock", { headers: adminHeaders });
+  assert(initialNow.quantities.AVENA === 100 && initialNow.quantities.SPAGHETTI === 50 && initialNow.quantities.POLO === 10, `Inicial registrado: ${JSON.stringify(initialNow.quantities)}`);
+  const otherAdjustments = await pool.query("SELECT item_id FROM warehouse_movements WHERE warehouse_id='ALM-MD-A' AND kind='AJUSTE_STOCK_INICIAL' AND item_id<>'POLO'");
+  assert(!otherAdjustments.rows.length, `Ajustes en otros productos: ${JSON.stringify(otherAdjustments.rows)}`);
+
   // 7) Color: al cambiar el de Tradicional antigua, Tradicional nueva (mismo grupo) toma el mismo.
   const latest = await request("/app-storage/canje-catalog");
   const trad = latest.programs.find((program) => program.id === "TRADICIONAL");

@@ -3949,8 +3949,15 @@ router.put("/app-storage/warehouses/:id/initial-stock", async (req, res): Promis
     }
     for (const itemId of allowed) previous[itemId] = Math.max(0, Math.floor(Number(previous[itemId]) || 0));
 
+    // Solo cambian los productos enviados: los que no vienen (ej. no se mostraban en el formulario)
+    // conservan su stock inicial. Antes se tomaban como 0 y se les restaba la diferencia.
     const requested: Record<string, number> = Object.fromEntries(
-      allowed.map((itemId) => [itemId, Math.max(0, Math.floor(Number(quantities[itemId]) || 0))]),
+      allowed.map((itemId) => [
+        itemId,
+        Object.prototype.hasOwnProperty.call(quantities, itemId)
+          ? Math.max(0, Math.floor(Number(quantities[itemId]) || 0))
+          : previous[itemId],
+      ]),
     );
     const deltas: Record<string, number> = {};
     let changed = 0;
