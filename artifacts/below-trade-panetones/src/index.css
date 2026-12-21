@@ -5801,12 +5801,18 @@ select:focus-visible,
 .wh-icon-actions { display: inline-flex; gap: 6px; margin-left: auto; }
 .wh-actions .wh-icon { width: 34px; padding: 0; justify-content: center; }
 .wh-actions .wh-delete { color: hsl(0 65% 45%); }
+.wh-actions .wh-toggle { white-space: nowrap; }
+.wh-actions .wh-enable { color: hsl(145 55% 34%); }
+:root[data-theme="dark"] .wh-actions .wh-delete { color: hsl(0 80% 68%); }
+:root[data-theme="dark"] .wh-actions .wh-enable { color: hsl(145 55% 60%); }
 @media (max-width: 700px) {
   .wh-grid { grid-template-columns: 1fr; }
   .wh-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .wh-actions .btn { flex: 1 1 calc(50% - 6px); justify-content: center; }
   .wh-icon-actions { flex: 1 1 100%; justify-content: flex-end; }
   .wh-actions .wh-icon { flex: 0 0 40px; width: 40px; }
+  .wh-actions .wh-toggle { flex: 0 0 auto; }
+  .wh-actions .wh-primary { flex: 1 1 100%; }
 }
 
 /* Regularizar degustación por almacén */
