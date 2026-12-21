@@ -113,16 +113,55 @@ const ALL_ZONES = { mode: "ALL" as const, list: [] as string[] };
 export const MANDILES_PROGRAM_ID = "MANDILES";
 export const POLOS_PROGRAM_ID = "POLOS";
 /**
- * Dinámicas por mercado (dic. 2026): al crearlas se buscan sus mercados por nombre (sin la palabra "Mercado");
- * luego se revisan y editan en Dinámicas.
+ * Dinámicas por mercado (dic. 2026), por almacén y sus mercados. Se aplican al arrancar el servidor
+ * (se suman a los mercados ya marcados); luego se revisan y editan en Dinámicas.
  */
-export const DEFAULT_PROGRAM_MARKET_NAMES: Record<string, string[]> = {
-  [MANDILES_PROGRAM_ID]: ["PRODUCTORES", "UNICACHI NORTE", "BELAUNDE", "HUAMANTANGA", "PRO", "3 REGIONES", "TRES REGIONES"],
+export type DefaultProgramMarkets = { warehouse: string[]; markets: string[] }[];
+export const DEFAULT_PROGRAM_MARKETS_VERSION = 2;
+export const DEFAULT_PROGRAM_MARKETS: Record<string, DefaultProgramMarkets> = {
+  [MANDILES_PROGRAM_ID]: [
+    { warehouse: ["PRODUCTORES"], markets: ["PRODUCTORES"] },
+    { warehouse: ["UNICACHI NORTE"], markets: ["UNICACHI NORTE", "BELAUNDE", "HUAMANTANGA", "PRO", "3 REGIONES", "TRES REGIONES"] },
+  ],
   [POLOS_PROGRAM_ID]: [
-    "UNICACHI SUR", "CIUDAD", "VILLA SUR", "LA PARADA", "ARRIOLA",
-    "UNION BAYOBAR", "UNION BAYOVAR", "VALLE SAGRADO", "EL BOSQUE", "BOSQUE",
+    { warehouse: ["UNICACHI SUR"], markets: ["UNICACHI SUR", "CIUDAD DE DIOS", "VILLA SUR"] },
+    { warehouse: ["LA PARADA"], markets: ["LA PARADA", "ARRIOLA"] },
+    { warehouse: ["SJL", "SAN JUAN DE LURIGANCHO"], markets: ["UNION BAYOVAR", "UNION BAYOBAR", "VALLE SAGRADO", "EL BOSQUE"] },
   ],
 };
+/** Todos los nombres de mercado de una dinámica por mercado. */
+export const DEFAULT_PROGRAM_MARKET_NAMES: Record<string, string[]> = Object.fromEntries(
+  Object.entries(DEFAULT_PROGRAM_MARKETS).map(([id, groups]) => [id, groups.flatMap((group) => group.markets)]),
+);
+/** Nombre en mayúsculas, sin tildes, símbolos ni la palabra "Mercado" / "Almacén". */
+export function cleanPlaceName(text: unknown): string {
+  return String(text ?? "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toUpperCase()
+    .replace(/[^A-Z0-9]+/g, " ")
+    .replace(/\b(MERCADO|MDO|MCDO|MERC|ALMACEN|ALM)\b/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+/** ¿"name" contiene "target" como palabras completas? */
+export function placeNameContains(name: unknown, target: string): boolean {
+  const cleanName = cleanPlaceName(name);
+  const wanted = cleanPlaceName(target);
+  return Boolean(cleanName && wanted) && ` ${cleanName} `.includes(` ${wanted} `);
+}
+/**
+ * ¿El mercado es de la lista? Vale si su nombre coincide (ver marketNameMatches) o si está en el
+ * almacén indicado y su nombre contiene el del mercado (ej. "Mayorista Productores" en el almacén Productores).
+ */
+export function marketInDefaultList(marketName: unknown, warehouseName: unknown, groups: DefaultProgramMarkets): boolean {
+  return groups.some(
+    (group) =>
+      group.markets.some((target) => marketNameMatches(marketName, target)) ||
+      (group.warehouse.some((warehouse) => placeNameContains(warehouseName, warehouse)) &&
+        group.markets.some((target) => placeNameContains(marketName, target))),
+  );
+}
 /**
  * ¿El nombre del mercado corresponde a este nombre? Se quitan tildes, símbolos y la palabra "Mercado".
  * Nombres de una palabra (ej. PRO, CIUDAD): el nombre debe ser exactamente ese.
