@@ -14,8 +14,9 @@ import {
   DEFAULT_CANJE_ITEMS,
   DEFAULT_CANJE_PROGRAMS,
   DEFAULT_PROGRAM_CONFIGS,
-  DEFAULT_PROGRAM_MARKET_NAMES,
-  marketNameMatches,
+  DEFAULT_PROGRAM_MARKETS,
+  DEFAULT_PROGRAM_MARKETS_VERSION,
+  marketInDefaultList,
   DEFAULT_PROGRAM_ID,
   EMPTY_PROGRAM_CONFIG,
   NO_CANJE_PROGRAM_ID,
@@ -355,26 +356,56 @@ async function seedCanjeCatalog(client: QueryClient) {
       [item.id, item],
     );
   for (const program of DEFAULT_CANJE_PROGRAMS) {
-    // Dinámicas por mercado (Mandiles, Polos): al crearlas se buscan sus mercados por nombre; luego se editan en Dinámicas.
-    const marketNames = DEFAULT_PROGRAM_MARKET_NAMES[program.id];
-    const data = marketNames
-      ? { ...program, zones: { ...program.zones, markets: await marketIdsByName(client, marketNames) } }
+    // Dinámicas por mercado (Mandiles, Polos): sus mercados se buscan por nombre y almacén; luego se editan en Dinámicas.
+    const marketGroups = DEFAULT_PROGRAM_MARKETS[program.id];
+    const data = marketGroups
+      ? {
+          ...program,
+          zones: { ...program.zones, markets: await defaultProgramMarketIds(client, marketGroups) },
+          marketsVersion: DEFAULT_PROGRAM_MARKETS_VERSION,
+        }
       : program;
     const inserted = await client.query(
       "INSERT INTO canje_programs (id,data,updated_at) VALUES ($1,$2,now()) ON CONFLICT (id) DO NOTHING RETURNING id",
       [program.id, data],
     );
-    if (inserted.rows.length && marketNames) await seedProgramRules(client, program);
+    if (!marketGroups) continue;
+    if (inserted.rows.length) {
+      await seedProgramRules(client, program);
+      continue;
+    }
+    // Ya existía: una sola vez por versión de la lista, se suman los mercados encontrados a los ya marcados.
+    const current = await client.query("SELECT data FROM canje_programs WHERE id=$1", [program.id]);
+    const stored = isRecord(current.rows[0]?.data) ? current.rows[0].data : {};
+    if (Number(stored.marketsVersion) >= DEFAULT_PROGRAM_MARKETS_VERSION) continue;
+    const zones = isRecord(stored.zones) ? stored.zones : {};
+    const existing = Array.isArray(zones.markets) ? zones.markets.map(String) : [];
+    const markets = [...new Set([...existing, ...(data.zones.markets || [])])];
+    await client.query("UPDATE canje_programs SET data=$2, updated_at=now() WHERE id=$1", [
+      program.id,
+      { ...stored, zones: { ...zones, mode: "MARKETS", list: [], markets }, marketsVersion: DEFAULT_PROGRAM_MARKETS_VERSION },
+    ]);
   }
 }
-/** Ids de los mercados activos cuyo nombre corresponde a alguno de estos nombres (ver marketNameMatches). */
-async function marketIdsByName(client: QueryClient, names: string[]): Promise<string[]> {
-  const result = await client.query("SELECT id,name,status,data FROM markets");
-  return result.rows
+/** Ids de los mercados activos de la lista de una dinámica por mercado (por nombre y almacén). */
+async function defaultProgramMarketIds(
+  client: QueryClient,
+  groups: Parameters<typeof marketInDefaultList>[2],
+): Promise<string[]> {
+  const markets = await client.query("SELECT id,name,status,data FROM markets");
+  const warehouses = await client.query("SELECT id,name,market_ids FROM warehouses");
+  const warehouseOfMarket = new Map<string, string>();
+  const warehouseNames = new Map<string, string>();
+  for (const row of warehouses.rows) {
+    warehouseNames.set(String(row.id), String(row.name || ""));
+    for (const marketId of Array.isArray(row.market_ids) ? row.market_ids : []) warehouseOfMarket.set(String(marketId), String(row.name || ""));
+  }
+  return markets.rows
     .filter((row) => {
       const data = isRecord(row.data) ? row.data : {};
       if (String(row.status ?? value(data, "status")) === "INACTIVO") return false;
-      return names.some((target) => marketNameMatches(row.name ?? data.name, target));
+      const warehouseName = warehouseOfMarket.get(String(row.id)) || warehouseNames.get(value(data, "warehouseId")) || "";
+      return marketInDefaultList(row.name ?? data.name, warehouseName, groups);
     })
     .map((row) => String(row.id));
 }
@@ -3486,7 +3517,8 @@ router.post("/app-storage/canje-programs", async (req, res): Promise<void> => {
       await client.query("UPDATE redemption_rules SET status='INACTIVO',updated_at=now() WHERE id = ANY($1::text[])", [stale]);
     await client.query(
       "INSERT INTO canje_programs (id,data,updated_at) VALUES ($1,$2,now()) ON CONFLICT (id) DO UPDATE SET data=EXCLUDED.data, updated_at=now()",
-      [program.id, { ...program, updatedBy: actor.id, updatedAt: new Date().toISOString() }],
+      // marketsVersion: lo que se guarda aquí manda; el servidor no vuelve a sumar mercados de fábrica.
+      [program.id, { ...program, marketsVersion: DEFAULT_PROGRAM_MARKETS_VERSION, updatedBy: actor.id, updatedAt: new Date().toISOString() }],
     );
     // El color es del grupo: las otras versiones (ej. Tradicional nueva / antigua) toman el mismo.
     if (program.color)

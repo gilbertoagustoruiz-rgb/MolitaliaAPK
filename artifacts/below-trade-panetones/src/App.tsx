@@ -6734,10 +6734,13 @@ function CanjeDynamicsModule({
   user,
   notify,
   markets = [],
+  warehouseNames = {},
 }: {
   user: AppUser;
   notify: (message: string, error?: boolean) => void;
   markets?: Market[];
+  /** Nombre del almacén por id: para buscar y marcar los mercados por almacén. */
+  warehouseNames?: Record<string, string>;
 }) {
   const marketNames = new Map(markets.map((market) => [market.id, market.name]));
   useCanjeCatalog();
@@ -7061,7 +7064,13 @@ function CanjeDynamicsModule({
               const query = normalizeLocationValue(draft.marketSearch);
               const list = [...markets]
                 .filter((market) => market.status !== "INACTIVO" || selected.has(market.id))
-                .filter((market) => !query || normalizeLocationValue(`${market.name} ${market.district} ${market.province} ${market.department}`).includes(query))
+                .filter(
+                  (market) =>
+                    !query ||
+                    normalizeLocationValue(
+                      `${market.name} ${market.district} ${market.province} ${market.department} ${market.warehouseId ? warehouseNames[market.warehouseId] || "" : ""}`,
+                    ).includes(query),
+                )
                 .sort((a, b) => Number(selected.has(b.id)) - Number(selected.has(a.id)) || a.name.localeCompare(b.name));
               return (
                 <div className="dyn-markets" data-testid="dynamic-markets">
@@ -7077,14 +7086,39 @@ function CanjeDynamicsModule({
                       ))}
                     </div>
                   )}
-                  <Input value={draft.marketSearch} onChange={(value) => setDraft({ ...draft, marketSearch: value })} placeholder="Buscar mercado…" testId="input-dynamic-market-search" />
+                  <div className="dyn-market-search">
+                    <Input
+                      value={draft.marketSearch}
+                      onChange={(value) => setDraft({ ...draft, marketSearch: value })}
+                      placeholder="Buscar mercado o almacén…"
+                      testId="input-dynamic-market-search"
+                    />
+                    {query && list.some((market) => !selected.has(market.id)) && (
+                      <Btn
+                        variant="outline"
+                        onClick={() =>
+                          updateProgram({ zones: { ...draft.program.zones, markets: [...new Set([...selected, ...list.map((market) => market.id)])] } })
+                        }
+                        testId="button-dynamic-markets-all"
+                      >
+                        Marcar los {list.length}
+                      </Btn>
+                    )}
+                  </div>
                   <div className="dyn-market-list">
                     {list.slice(0, 60).map((market) => (
                       <label key={market.id} data-testid={`dynamic-market-${market.id}`}>
                         <input type="checkbox" checked={selected.has(market.id)} onChange={(event) => toggle(market.id, event.target.checked)} />
                         <span>
                           {market.name}
-                          <small> · {[market.district, market.province].filter(Boolean).join(", ")}</small>
+                          <small>
+                            {" · "}
+                            {market.warehouseId && warehouseNames[market.warehouseId]
+                              ? `Almacén ${warehouseNames[market.warehouseId]}`
+                              : "Sin almacén"}
+                            {" · "}
+                            {[market.district, market.province].filter(Boolean).join(", ")}
+                          </small>
                         </span>
                       </label>
                     ))}
@@ -12956,7 +12990,7 @@ function AnalystApp({
           </div>
         </section>
       )}
-      {tab === "dinamicas" && <CanjeDynamicsModule user={user} notify={notify} markets={markets} />}
+      {tab === "dinamicas" && <CanjeDynamicsModule user={user} notify={notify} markets={markets} warehouseNames={marketWarehouseMap} />}
       {tab === "tabla-canjes" && (
         <RedemptionRulesModule
           user={user}
