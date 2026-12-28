@@ -126,6 +126,8 @@ try {
   // 2) Con la Batea pero sin stock -> Stock insuficiente.
   result = await sync(planchaSale("VTA-BT-2", markets[1], clients[1], 1, { canjeProgram: "EXCEPCIONAL_BATEAS", redemptionRuleId: exbRule(1).id, bonus: "1 Batea", redemptionItems: { BATEA: 1 } }));
   assert(!result.ok && String(result.body.message).includes("Stock insuficiente de BATEA"), `Sin stock de Batea no se rechazó: ${JSON.stringify(result.body)}`);
+  // El rechazo por regla de negocio es definitivo: 409 SYNC_REJECTED para que el celular deje de reintentar y muestre el motivo.
+  assert(result.status === 409 && result.body.code === "SYNC_REJECTED", `Rechazo sin 409 SYNC_REJECTED: ${result.status} ${JSON.stringify(result.body)}`);
   // 3) 4 planchas sin la Batea (9 Avena + 2 Spaghetti) -> rechazada.
   result = await sync(planchaSale("VTA-BT-3", markets[1], clients[1], 4, { canjeProgram: "EXCEPCIONAL_BATEAS", redemptionRuleId: exbRule(4).id, bonus: "9 Avena + 2 Spaghetti", redemptionItems: { AVENA: 9, SPAGHETTI: 2 } }));
   assert(!result.ok && String(result.body.message).includes("BATEA debe ser 1"), `4 planchas sin Batea no se rechazó: ${JSON.stringify(result.body)}`);
