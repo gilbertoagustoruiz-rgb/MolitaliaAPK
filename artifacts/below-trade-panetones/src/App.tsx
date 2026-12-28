@@ -1269,6 +1269,42 @@ function writeStore(key: string, value: unknown) {
     return false;
   }
 }
+/**
+ * Ventas/marcaciones que el servidor rechazó por una regla de negocio (p. ej. stock insuficiente en el
+ * almacén). Se guarda el motivo para mostrárselo al promotor y para no reenviarlas solas cada pocos
+ * segundos: solo se reintentan con "Sincronizar ahora" (por si ya se cargó stock).
+ */
+const SYNC_REJECTIONS_KEY = "bt-sync-rejections";
+const SYNC_REJECTIONS_EVENT = "bt-sync-rejections-changed";
+type SyncRejection = { message: string; at: string };
+function readSyncRejections(): Record<string, SyncRejection> {
+  const value = readStore<Record<string, SyncRejection>>(SYNC_REJECTIONS_KEY, {});
+  return value && typeof value === "object" ? value : {};
+}
+function setSyncRejection(id: string, message: string | null) {
+  const current = readSyncRejections();
+  if (message) current[id] = { message, at: new Date().toISOString() };
+  else if (current[id]) delete current[id];
+  else return;
+  writeStore(SYNC_REJECTIONS_KEY, current);
+  window.dispatchEvent(new Event(SYNC_REJECTIONS_EVENT));
+}
+function useSyncRejections() {
+  const [rejections, setRejections] = useState(readSyncRejections);
+  useEffect(() => {
+    const refresh = () => setRejections(readSyncRejections());
+    window.addEventListener(SYNC_REJECTIONS_EVENT, refresh);
+    window.addEventListener("storage", refresh);
+    return () => {
+      window.removeEventListener(SYNC_REJECTIONS_EVENT, refresh);
+      window.removeEventListener("storage", refresh);
+    };
+  }, []);
+  return rejections;
+}
+/** Error del servidor que no se resuelve reintentando (HTTP 409 · SYNC_REJECTED). */
+class SyncRejectedClientError extends Error {}
+
 function assignmentMatchesUser(assignment: PromoterAssignment, user: AppUser) {
   return (
     assignment.promoterId === user.id ||
@@ -13956,7 +13992,7 @@ function PromoterHome({
                   </div>
                   <div className="ph-recent-right">
                     <strong>{formatSoles(Number(sale.amountSoles) || 0)}</strong>
-                    <span className={`ph-chip ${sent ? "ok" : "warn"}`}>{sent ? "Enviada" : "Por enviar"}</span>
+                    <span className={`ph-chip ${sent ? "ok" : "warn"}`}>{sent ? "Enviada" : readSyncRejections()[sale.id] ? "Rechazada" : "Por enviar"}</span>
                   </div>
                 </li>
               );
@@ -14062,6 +14098,11 @@ function PromoterApp({
   const adminSaleId = useRef(
     `VTA-${new Date().getFullYear()}-${appRandomId()}`,
   );
+  // Stock del almacén: antes se descargaba una sola vez al abrir la pantalla, así que un celular que
+  // pasaba días con el app abierto validaba los canjes contra un stock viejo (ej. bateas ya agotadas).
+  // Ahora se refresca cada minuto, al volver al app o a la red, y justo antes de guardar una venta con canje.
+  // Si no hay red se conserva la última copia buena (antes se vaciaba).
+  const reloadWarehouses = useRef<() => Promise<Warehouse[] | null>>(async () => null);
   useEffect(() => {
     let cancelled = false;
     if (LOCAL_WAREHOUSE_DEMO) {
@@ -14070,26 +14111,61 @@ function PromoterApp({
         cancelled = true;
       };
     }
-    void fetch("/api/app-storage/warehouses")
-      .then(async (response) => {
+    const load = async (): Promise<Warehouse[] | null> => {
+      if (typeof navigator !== "undefined" && navigator.onLine === false) return null;
+      const controller = new AbortController();
+      const timer = window.setTimeout(() => controller.abort(), 10_000);
+      try {
+        const response = await fetch("/api/app-storage/warehouses", { cache: "no-store", signal: controller.signal });
         if (!response.ok) throw new Error("No se pudo consultar almacenes");
-        return response.json();
-      })
-      .then((payload) => {
-        const loadedWarehouses = Array.isArray(payload)
+        const payload = await response.json();
+        const loadedWarehouses: Warehouse[] = Array.isArray(payload)
           ? payload
           : Array.isArray(payload?.warehouses)
             ? payload.warehouses
             : [];
-        if (!cancelled) setWarehouses(loadedWarehouses);
-      })
-      .catch(() => {
-        if (!cancelled) setWarehouses([]);
-      });
+        if (!cancelled) {
+          setWarehouses(loadedWarehouses);
+          writeStore("bt-warehouses-cache", loadedWarehouses);
+        }
+        return loadedWarehouses;
+      } catch {
+        if (!cancelled) setWarehouses((current) => (current.length ? current : readStore<Warehouse[]>("bt-warehouses-cache", [])));
+        return null;
+      } finally {
+        window.clearTimeout(timer);
+      }
+    };
+    reloadWarehouses.current = load;
+    void load();
+    const interval = window.setInterval(() => void load(), 60_000);
+    const onVisible = () => {
+      if (document.visibilityState === "visible") void load();
+    };
+    window.addEventListener("online", onVisible);
+    window.addEventListener("focus", onVisible);
+    document.addEventListener("visibilitychange", onVisible);
     return () => {
       cancelled = true;
+      window.clearInterval(interval);
+      window.removeEventListener("online", onVisible);
+      window.removeEventListener("focus", onVisible);
+      document.removeEventListener("visibilitychange", onVisible);
     };
   }, []);
+  const syncRejections = useSyncRejections();
+  // Solo para ventas que el servidor rechazó (HTTP 409): la transacción se revirtió, así que no
+  // existen en PostgreSQL y descartarlas no deja nada a medias.
+  const discardRejectedSale = (sale: Sale) => {
+    const rejection = readSyncRejections()[sale.id];
+    if (sale.status === "SINCRONIZADA" || !rejection) return;
+    if (!window.confirm(`¿Descartar la venta ${sale.id}? El servidor la rechazó (${rejection.message}). Esta acción no se puede deshacer.`)) return;
+    const next = readStore<Sale[]>("bt-sales", sales).filter((entry) => entry.id !== sale.id);
+    setSales(next);
+    writeStore("bt-sales", next);
+    setSyncRejection(sale.id, null);
+    notify("Venta descartada. Regístrala de nuevo con el canje disponible.");
+  };
   useEffect(() => {
     let cancelled = false;
     void fetch("/api/app-storage/redemption-rules")
@@ -14408,13 +14484,34 @@ function PromoterApp({
       warehouse.id === selectedMarket?.warehouseId ||
       warehouse.marketIds?.includes(selectedMarketId),
   );
-  const warehouseRedemptionStock = redemptionItems.reduce(
-    (result, item) => ({
-      ...result,
-      [item.id]: Math.max(0, Number(selectedWarehouse?.stock?.[item.id]) || 0),
-    }),
-    {} as RedemptionStock,
-  );
+  // Canjes de ventas de este celular que el servidor todavía no descontó (pendientes y no rechazadas).
+  const pendingRedemptionsFor = (warehouse: Warehouse | undefined, excludeSaleId?: string) => {
+    const used = {} as RedemptionStock;
+    // El registro administrativo va directo al servidor: no tiene cola local que descontar.
+    if (!warehouse || administrative) return used;
+    for (const sale of sales) {
+      if (sale.status === "SINCRONIZADA" || syncRejections[sale.id] || sale.id === excludeSaleId) continue;
+      const saleMarket = markets.find((market) => market.id === sale.marketId);
+      const sameWarehouse = saleMarket?.warehouseId
+        ? saleMarket.warehouseId === warehouse.id
+        : Boolean(warehouse.marketIds?.includes(sale.marketId));
+      if (!sameWarehouse) continue;
+      for (const item of redemptionItems)
+        used[item.id] = (used[item.id] || 0) + Math.max(0, Math.floor(Number(sale.redemptionItems?.[item.id]) || 0));
+    }
+    return used;
+  };
+  const availableRedemptionStock = (warehouse: Warehouse | undefined, excludeSaleId?: string) => {
+    const pending = pendingRedemptionsFor(warehouse, excludeSaleId);
+    return redemptionItems.reduce(
+      (result, item) => ({
+        ...result,
+        [item.id]: Math.max(0, (Number(warehouse?.stock?.[item.id]) || 0) - (pending[item.id] || 0)),
+      }),
+      {} as RedemptionStock,
+    );
+  };
+  const warehouseRedemptionStock = availableRedemptionStock(selectedWarehouse);
   const warehouseTastingStock = {
     PANETON_900G: Math.max(0, Number(selectedWarehouse?.stock?.PANETON_900G) || 0),
     PANETON_85G: Math.max(0, Number(selectedWarehouse?.stock?.PANETON_85G) || 0),
@@ -14924,6 +15021,25 @@ function PromoterApp({
         true,
       );
       return;
+    }
+    // Con red, confirmar contra el stock real del almacén antes de guardar: otro celular o una venta
+    // anterior pudo agotar el canje desde la última actualización. Sin red se usa la copia local,
+    // ya descontadas las ventas pendientes de este celular.
+    const requiredNow = requiredRedemptionEntries(redemptionsToConsume);
+    if (requiredNow.length && selectedWarehouse) {
+      const fresh = await reloadWarehouses.current();
+      const freshWarehouse = fresh?.find((warehouse) => warehouse.id === selectedWarehouse.id);
+      if (freshWarehouse) {
+        const available = availableRedemptionStock(freshWarehouse);
+        const short = requiredNow.find(([itemId, quantity]) => available[itemId] < quantity);
+        if (short) {
+          notify(
+            `Stock insuficiente de ${redemptionLabel(short[0])} en ${freshWarehouse.name}: quedan ${available[short[0]]}. Se actualizó el stock; revisa el canje antes de guardar.`,
+            true,
+          );
+          return;
+        }
+      }
     }
     const id = administrative
       ? adminSaleId.current
@@ -16292,8 +16408,27 @@ function PromoterApp({
                         </span>
                         <span>
                           <strong>{formatDate(sale.date)}</strong>
-                          <small>{sale.status}</small>
+                          <small>
+                            {sale.status !== "SINCRONIZADA" && syncRejections[sale.id] ? "RECHAZADA" : sale.status}
+                          </small>
                         </span>
+                        {sale.status !== "SINCRONIZADA" && syncRejections[sale.id] && (
+                          <div
+                            className="sale-rejection"
+                            role="alert"
+                            data-testid={`sale-rejection-${sale.id}`}
+                            style={{ gridColumn: "1 / -1", marginTop: 6, padding: "8px 10px", borderRadius: 8, background: "rgba(220, 38, 38, 0.08)", border: "1px solid rgba(220, 38, 38, 0.35)", fontSize: 12, lineHeight: 1.4 }}
+                          >
+                            <strong>No se pudo enviar:</strong> {syncRejections[sale.id].message}
+                            <br />
+                            Si ya se cargó el stock, toca "Sincronizar ahora". Si el canje no se entregó, descarta la venta y regístrala de nuevo con el canje correcto.
+                            <div style={{ marginTop: 6 }}>
+                              <Btn variant="outline" onClick={() => discardRejectedSale(sale)} testId={`button-discard-sale-${sale.id}`}>
+                                Descartar venta
+                              </Btn>
+                            </div>
+                          </div>
+                        )}
                       </div>
                     ))}
                   </div>
@@ -17195,17 +17330,33 @@ export default function App() {
           window.clearTimeout(timeout);
         }
         const payload = (await response.json().catch(() => ({}))) as {
+          code?: string;
           message?: string;
           snapshot?: Partial<CloudSnapshot>;
         };
-        if (!response.ok)
+        if (!response.ok) {
+          // 409 SYNC_REJECTED: regla de negocio (p. ej. sin stock en el almacén). Reintentar no sirve.
+          if (response.status === 409 && payload.code === "SYNC_REJECTED")
+            throw new SyncRejectedClientError(payload.message || "El servidor rechazó el registro.");
           throw new Error(payload.message || "No se pudo sincronizar el registro.");
+        }
         return payload.snapshot || null;
       };
 
+      // Los rechazados por regla de negocio solo se reintentan a mano ("Sincronizar ahora").
+      const rejected = readSyncRejections();
+      let rejectedCount = 0;
+      const onSyncError = (id: string, error: unknown) => {
+        failedCount += 1;
+        markFailed(id);
+        if (error instanceof SyncRejectedClientError) {
+          rejectedCount += 1;
+          setSyncRejection(id, error.message);
+        }
+      };
       try {
         const pendingAttendance = pendingSyncRef.current.attendance
-          .filter((item) => item.status !== "SINCRONIZADA" && isDue(item.id, manual))
+          .filter((item) => item.status !== "SINCRONIZADA" && isDue(item.id, manual) && (manual || !rejected[item.id]))
           .sort(
             (first, second) =>
               new Date(first.date).getTime() - new Date(second.date).getTime(),
@@ -17222,6 +17373,7 @@ export default function App() {
               throw new Error("PostgreSQL no confirmó la marcación.");
             confirmedCount += 1;
             markConfirmed(item.id);
+            setSyncRejection(item.id, null);
             setAttendance((current) => {
               // Respuesta compacta: actualizar solo los IDs confirmados.
               // No eliminar otras marcaciones sincronizadas del historial.
@@ -17233,8 +17385,7 @@ export default function App() {
               return next;
             });
           } catch (error) {
-            failedCount += 1;
-            markFailed(item.id);
+            onSyncError(item.id, error);
             console.error(
               `No se pudo sincronizar marcación ${item.id}`,
               error,
@@ -17243,7 +17394,7 @@ export default function App() {
         }
 
         const pendingSales = pendingSyncRef.current.sales.filter(
-          (sale) => sale.status !== "SINCRONIZADA" && isDue(sale.id, manual),
+          (sale) => sale.status !== "SINCRONIZADA" && isDue(sale.id, manual) && (manual || !rejected[sale.id]),
         );
         for (const sale of pendingSales) {
           if (cancelled || !navigator.onLine) break;
@@ -17257,6 +17408,7 @@ export default function App() {
               throw new Error("PostgreSQL no confirmó la venta.");
             confirmedCount += 1;
             markConfirmed(sale.id);
+            setSyncRejection(sale.id, null);
             setSales((current) => {
               // Respuesta compacta: confirmar solo el ID enviado, sin
               // convertir otras ventas sincronizadas en pendientes.
@@ -17269,8 +17421,7 @@ export default function App() {
               return next;
             });
           } catch (error) {
-            failedCount += 1;
-            markFailed(sale.id);
+            onSyncError(sale.id, error);
             console.error(
               `No se pudo sincronizar venta ${sale.id}`,
               error,
@@ -17285,6 +17436,8 @@ export default function App() {
           let message = failedCount || remaining
             ? `${confirmedCount} confirmado(s); ${remaining} registro(s) pendiente(s). No vuelvas a registrarlos. Reintenta sincronizar.`
             : `${confirmedCount} confirmado(s). Sin pendientes locales.`;
+          if (rejectedCount)
+            message = `${confirmedCount} confirmado(s); ${rejectedCount} rechazado(s) por el servidor. Revisa el motivo en cada venta y avisa a tu supervisor.`;
           if (!remaining && !failedCount && !cancelled) {
             const controller = new AbortController();
             const timer = window.setTimeout(() => controller.abort(), 12_000);

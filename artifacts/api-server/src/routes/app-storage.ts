@@ -547,17 +547,17 @@ async function assertCanjeProgramAllowed(
     planchas: numeric(sale, "planchas"),
   });
   if (!availability.ok) {
-    if (availability.reason === "ZONA") throw new Error(availability.message);
+    if (availability.reason === "ZONA") throw new SyncRejectedError(availability.message);
     if (availability.reason === "VIGENCIA" || availability.reason === "ESTADO") {
       if (options.checkDate)
-        throw new Error(`${availability.message}${program.fallbackId ? ` Usa ${programLabel(program.fallbackId)}.` : ""}`);
+        throw new SyncRejectedError(`${availability.message}${program.fallbackId ? ` Usa ${programLabel(program.fallbackId)}.` : ""}`);
     } else if (availability.reason === "MINIMO") return "MINIMO";
   }
   // Solo panetones grandes (ej. Leche): con unidades o minis la venta no lleva este canje.
   if (program.onlyLargePanetones && hasRedemptionConsumption(sale)) {
     const lines = Array.isArray(sale.planchaLines) ? sale.planchaLines.filter(isRecord) : [];
     if (value(sale, "mode") !== "PLANCHAS" || lines.some((line) => isMiniHalfPlanchaLine(line)))
-      throw new Error(`${program.name}: solo aplica a planchas de Todinno, Costa o Pasqualino (mayor a 800 g).`);
+      throw new SyncRejectedError(`${program.name}: solo aplica a planchas de Todinno, Costa o Pasqualino (mayor a 800 g).`);
   }
   return null;
 }
@@ -664,9 +664,18 @@ function hasRedemptionConsumption(record: StoredRecord) {
   );
 }
 
+/**
+ * Regla de negocio que rechaza un registro de forma definitiva (stock insuficiente, escala no vigente,
+ * mercado sin almacén…). Reintentar no lo hará pasar: /sync responde 409 con el motivo para que el
+ * celular deje de reenviarlo y se lo muestre al promotor. Cualquier otro error sigue siendo reintentable.
+ */
+export class SyncRejectedError extends Error {
+  readonly code = "SYNC_REJECTED";
+}
+
 function requireFinalClientForCanje(record: StoredRecord) {
   if (hasRedemptionConsumption(record) && !value(record, "finalClientName")) {
-    throw new Error(
+    throw new SyncRejectedError(
       "Nombre Cliente Final es obligatorio cuando la venta tiene canje.",
     );
   }
@@ -2015,30 +2024,30 @@ async function validateSubmittedRedemptionRule(
     [ruleId],
   );
   const rule = result.rows[0];
-  if (!rule) throw new Error("La Escala de Canje seleccionada ya no está activa.");
+  if (!rule) throw new SyncRejectedError("La Escala de Canje seleccionada ya no está activa.");
   const ruleProgram = normalizeCanjeProgram(isRecord(rule.data) ? value(rule.data, "program") : "");
   const saleProgram = canjeProgramOf(sale);
   if (ruleProgram !== saleProgram)
-    throw new Error(
+    throw new SyncRejectedError(
       `Esta Escala es ${programLabel(ruleProgram)}: la venta está marcada como canje ${programLabel(saleProgram)}.`,
     );
 
   if (String(rule.sale_mode) !== value(sale, "mode"))
-    throw new Error("La Escala de Canje no corresponde al tipo de venta.");
+    throw new SyncRejectedError("La Escala de Canje no corresponde al tipo de venta.");
 
   const validFrom = rule.valid_from ? new Date(String(rule.valid_from)) : null;
   const validTo = rule.valid_to ? new Date(String(rule.valid_to)) : null;
   if (validFrom && saleDate < validFrom)
-    throw new Error("La Escala de Canje aún no está vigente para esta fecha.");
+    throw new SyncRejectedError("La Escala de Canje aún no está vigente para esta fecha.");
   if (validTo && saleDate > validTo)
-    throw new Error("La Escala de Canje ya no está vigente para esta fecha.");
+    throw new SyncRejectedError("La Escala de Canje ya no está vigente para esta fecha.");
 
   const accessory =
     value(sale, "mode") === "PLANCHAS"
       ? value(sale, "planchaAccessory") || "NINGUNO"
       : "NINGUNO";
   if (String(rule.accessory || "NINGUNO") !== accessory)
-    throw new Error("La Escala de Canje no corresponde al accesorio seleccionado.");
+    throw new SyncRejectedError("La Escala de Canje no corresponde al accesorio seleccionado.");
 
   const quantity =
     String(rule.quantity_basis) === "UNITS"
@@ -2050,9 +2059,9 @@ async function validateSubmittedRedemptionRule(
       ? null
       : Number(rule.max_quantity);
   if (Boolean(rule.min_exclusive) ? quantity <= minQuantity : quantity < minQuantity)
-    throw new Error("La compra no alcanza la cantidad mínima de esta escala.");
+    throw new SyncRejectedError("La compra no alcanza la cantidad mínima de esta escala.");
   if (maxQuantity !== null && quantity > maxQuantity)
-    throw new Error("La compra supera la cantidad máxima de esta escala.");
+    throw new SyncRejectedError("La compra supera la cantidad máxima de esta escala.");
 
   // Los minis se reconocen por nombre aunque el catálogo use otro código.
   const lineProducts = new Map(
@@ -2073,7 +2082,7 @@ async function validateSubmittedRedemptionRule(
     eligibleSkus.length &&
     (saleSkus.length === 0 || saleSkus.some((sku) => !eligibleSkus.includes(sku)))
   )
-    throw new Error("Uno o más productos no pertenecen a la Escala de Canje seleccionada.");
+    throw new SyncRejectedError("Uno o más productos no pertenecen a la Escala de Canje seleccionada.");
 
   let factor = 1;
   if (Boolean(rule.repeatable)) {
@@ -2081,7 +2090,7 @@ async function validateSubmittedRedemptionRule(
       0,
       Number(rule.step_quantity || 0) || Number(rule.min_quantity || 0),
     );
-    if (step <= 0) throw new Error("La escala repetible no tiene un paso válido.");
+    if (step <= 0) throw new SyncRejectedError("La escala repetible no tiene un paso válido.");
     factor = Math.max(1, Math.floor(quantity / step));
   }
   const miniOnlyRule =
@@ -2112,7 +2121,7 @@ async function validateSubmittedRedemptionRule(
       ? requested >= 0 && requested <= expected
       : requested === expected;
     if (!validQuantity)
-      throw new Error(
+      throw new SyncRejectedError(
         optionalAccessory
           ? `El canje no coincide con ${String(rule.name || rule.code)}: ${itemId} no puede superar ${expected}.`
           : `El canje no coincide con ${String(rule.name || rule.code)}: ${itemId} debe ser ${expected}.`,
@@ -2123,7 +2132,7 @@ async function validateSubmittedRedemptionRule(
     (itemId) => Math.max(0, Number(ruleItems[itemId]) || 0) * factor > 0,
   );
   if (expectedHasCanje !== Boolean(value(sale, "bonus")))
-    throw new Error("La venta no conserva la bonificación definida por la escala.");
+    throw new SyncRejectedError("La venta no conserva la bonificación definida por la escala.");
 
   return {
     id: String(rule.id),
@@ -2347,12 +2356,12 @@ async function warehouseForMarket(db: QueryClient, marketId: string) {
   const directWarehouseId = value(marketData, "warehouseId");
   if (directWarehouseId) {
     const direct = await db.query("SELECT id,name,stock,data FROM warehouses WHERE id=$1 LIMIT 1", [directWarehouseId]);
-    if (!direct.rows.length) throw new Error("El almacén asignado al mercado no existe.");
+    if (!direct.rows.length) throw new SyncRejectedError("El almacén asignado al mercado no existe.");
     return direct.rows[0];
   }
   const legacy = await db.query("SELECT id,name,stock,data FROM warehouses WHERE $1 = ANY(market_ids) LIMIT 2", [marketId]);
-  if (!legacy.rows.length) throw new Error("El mercado no tiene almacén asignado.");
-  if (legacy.rows.length > 1) throw new Error("El mercado está asignado a más de un almacén.");
+  if (!legacy.rows.length) throw new SyncRejectedError("El mercado no tiene almacén asignado.");
+  if (legacy.rows.length > 1) throw new SyncRejectedError("El mercado está asignado a más de un almacén.");
   return legacy.rows[0];
 }
 
@@ -2372,7 +2381,7 @@ async function applyWarehouseStockMovement(
     const quantity = Math.max(0, Math.floor(Number(raw) || 0));
     if (!quantity) continue;
     const available = Math.max(0, Number(stock[itemId]) || 0);
-    if (available < quantity) throw new Error(`Stock insuficiente de ${itemId} en ${row.name}. Disponible: ${available}.`);
+    if (available < quantity) throw new SyncRejectedError(`Stock insuficiente de ${itemId} en ${row.name}. Disponible: ${available}.`);
   }
   const now = new Date().toISOString();
   for (const [itemId, raw] of Object.entries(requirements)) {
@@ -4854,6 +4863,11 @@ router.post("/app-storage/sync", async (req, res): Promise<void> => {
       snapshot: scopeSnapshot(scope, snapshot),
     });
   } catch (error) {
+    if (error instanceof SyncRejectedError) {
+      req.log.warn({ err: error }, "Sync rejected by business rule");
+      res.status(409).json({ code: error.code, message: error.message });
+      return;
+    }
     req.log.error({ err: error }, "Unable to sync app storage");
     res.status(500).json({
       message:
