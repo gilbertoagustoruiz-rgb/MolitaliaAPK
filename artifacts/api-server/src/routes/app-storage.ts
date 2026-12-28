@@ -4275,12 +4275,24 @@ router.post("/app-storage/warehouses/:id/recharge", async (req, res): Promise<vo
   if (!actor) return void res.status(403).json({ message: "Solo Admin o Analista puede cargar stock." });
   const quantities = isRecord(req.body?.quantities) ? req.body.quantities : {};
   const initial = req.body?.initial === true;
+  // Id del pedido: si el mismo pedido llega dos veces (doble clic, reintento de red) se registra una sola vez.
+  const requestId = String(req.body?.requestId ?? "").trim().slice(0, 80);
   const allowed = warehouseStockItemIds;
   const db = await pool.connect();
   try {
     await db.query("BEGIN");
     const found = await db.query("SELECT stock,data FROM warehouses WHERE id=$1 FOR UPDATE", [req.params.id]);
     if (!found.rows[0]) throw new Error("El almacén no existe.");
+    if (requestId) {
+      const repeated = await db.query(
+        "SELECT 1 FROM warehouse_movements WHERE warehouse_id=$1 AND kind IN ('CARGA_INICIAL','RECARGA') AND data->>'requestId'=$2 LIMIT 1",
+        [req.params.id, requestId],
+      );
+      if (repeated.rows.length) {
+        await db.query("COMMIT");
+        return void res.json({ ok: true, repeated: true, added: 0, stock: found.rows[0].stock });
+      }
+    }
     const stock = isRecord(found.rows[0].stock) ? { ...found.rows[0].stock } : {};
     if (initial && Object.values(stock).some((quantity) => Number(quantity) > 0)) throw new Error("El almacén ya tiene stock inicial.");
     const now = new Date().toISOString();
@@ -4290,7 +4302,7 @@ router.post("/app-storage/warehouses/:id/recharge", async (req, res): Promise<vo
       if (!quantity) continue;
       stock[itemId] = Math.max(0, Number(stock[itemId]) || 0) + quantity;
       const kind = initial ? "CARGA_INICIAL" : "RECARGA";
-      const movement = { id: `ALM-${initial ? "INI" : "REC"}-${randomUUID()}`, warehouseId:req.params.id, kind, itemId, quantity, actorId:actor.id, date:now };
+      const movement = { id: `ALM-${initial ? "INI" : "REC"}-${randomUUID()}`, warehouseId:req.params.id, kind, itemId, quantity, actorId:actor.id, date:now, ...(requestId ? { requestId } : {}) };
       await db.query("INSERT INTO warehouse_movements(id,warehouse_id,kind,item_id,quantity,actor_id,movement_date,data) VALUES($1,$2,$3,$4,$5,$6,$7,$8)", [movement.id,req.params.id,kind,itemId,quantity,actor.id,now,movement]);
       added += quantity;
     }

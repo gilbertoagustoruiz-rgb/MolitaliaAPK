@@ -219,6 +219,19 @@ try {
   result = await sync(planchaSale("VTA-MD-8", marketList[7], clients[2], 4, { canjeProgram: "MANDILES", redemptionRuleId: rule(4), bonus: "6 Avena + 2 Spaghetti + 1 Mandil", redemptionItems: { AVENA: 6, SPAGHETTI: 2, MANDIL: 1 } }));
   assert(!result.ok && /mercados habilitados/.test(String(result.body.message)), `Mandiles en Unicachi Sur: ${JSON.stringify(result.body)}`);
 
+  // 6a) Doble clic en "Agregar elementos de canje": el mismo pedido (requestId) se registra una sola vez,
+  //     aunque lleguen los dos a la vez.
+  const polosBefore = Number((await stockOf("ALM-MD-C")).POLO || 0);
+  const twice = { method: "POST", headers: adminHeaders, body: JSON.stringify({ quantities: { POLO: 25 }, requestId: "REQ-DOBLE-1" }) };
+  const [first, second] = await Promise.all([call("/app-storage/warehouses/ALM-MD-C/recharge", twice), call("/app-storage/warehouses/ALM-MD-C/recharge", twice)]);
+  assert(first.ok && second.ok, `Doble clic: ${first.status} ${second.status}`);
+  assert(Number((await stockOf("ALM-MD-C")).POLO) === polosBefore + 25, `Doble clic sumó dos veces: ${polosBefore} -> ${(await stockOf("ALM-MD-C")).POLO}`);
+  const recCount = await pool.query("SELECT count(*)::int AS n FROM warehouse_movements WHERE data->>'requestId'='REQ-DOBLE-1'");
+  assert(recCount.rows[0].n === 1, `Movimientos del pedido: ${recCount.rows[0].n}`);
+  // Otro pedido (otra carga real) sí suma.
+  await request("/app-storage/warehouses/ALM-MD-C/recharge", { method: "POST", headers: adminHeaders, body: JSON.stringify({ quantities: { POLO: 25 }, requestId: "REQ-DOBLE-2" }) });
+  assert(Number((await stockOf("ALM-MD-C")).POLO) === polosBefore + 50, "Una segunda carga real no sumó");
+
   // 6b) Stock inicial: agregar Polo no registra ajustes en los demás productos, aunque no se envíen.
   const beforeInitial = await stockOf("ALM-MD-A");
   await request("/app-storage/warehouses/ALM-MD-A/initial-stock", {
