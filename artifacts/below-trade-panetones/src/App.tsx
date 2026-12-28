@@ -968,11 +968,32 @@ function warehouseStockItems(warehouse: { name?: string; department?: string; pr
     ...redemptionItemsForWarehouse(warehouse).map((item) => [item.id, item.label] as [keyof WarehouseStock, string]),
   ];
 }
-/** Productos de canje que se muestran para un almacén: los de sus dinámicas (o los que ya tengan saldo). */
+/** Claves de stock que no son productos de canje. */
+const NON_REDEMPTION_STOCK_KEYS = new Set(["PANETON", "PANETON_900G", "PANETON_85G"]);
+/** Nombre legible para un producto guardado en el almacén que ya no está en el catálogo (ej. TODINNITO_CANJE → Todinnito Canje). */
+function stockKeyLabel(key: string) {
+  return key
+    .replace(/_+/g, " ")
+    .trim()
+    .toLowerCase()
+    .replace(/(^|\s)\S/g, (letter) => letter.toUpperCase());
+}
+/**
+ * Productos de canje que se muestran para un almacén: los de sus dinámicas y TODOS los que tiene
+ * registrados en su stock, aunque estén en 0 o ninguna dinámica de su zona los use (ej. Polo, Leche,
+ * Gorro, Chaleco). Si el almacén guarda un producto que ya no está en el catálogo, también se muestra.
+ */
 function redemptionItemsForWarehouse(warehouse: { name?: string; department?: string; province?: string; district?: string; stock?: Partial<Record<string, number>> } | null | undefined) {
   const ids = redemptionItemIdsForLocation(warehouse || null, !warehouse);
-  for (const item of redemptionItems) if ((Number(warehouse?.stock?.[item.id]) || 0) > 0) ids.add(item.id);
-  return redemptionItems.filter((item) => ids.has(item.id));
+  const registered = Object.keys(warehouse?.stock || {}).filter(
+    (key) => key && !NON_REDEMPTION_STOCK_KEYS.has(key) && Number.isFinite(Number(warehouse?.stock?.[key])),
+  );
+  for (const key of registered) ids.add(key);
+  const known = new Set(redemptionItems.map((item) => item.id));
+  return [
+    ...redemptionItems.filter((item) => ids.has(item.id)),
+    ...registered.filter((key) => !known.has(key)).sort().map((key) => ({ id: key, label: stockKeyLabel(key) })),
+  ];
 }
 const canjeProducts: {
   id: CanjeProductId;
